@@ -56,7 +56,16 @@ class SessionRepairFlow(RepairsFlow):
                 await self.hass.config_entries.async_reload(entry.entry_id)
                 return self.async_create_entry(data={})
         schema = password_schema(entry.data.get(CONF_EMAIL)) if use_password else COOKIE_SCHEMA
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "meter": str(entry.data[CONF_METER_REFERENCE]),
+                "portal_url": "https://my.yorkshirewater.com",
+                "cookie_url": "https://login.yorkshirewater.com",
+            },
+        )
 
 
 async def async_create_fix_flow(

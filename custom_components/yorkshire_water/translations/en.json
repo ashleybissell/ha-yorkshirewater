@@ -18,7 +18,7 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate Yorkshire Water",
-        "description": "Sign in again. If this integration uses your email and password, re-enter them. If it uses cookies, sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://{cookie_domain}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
+        "description": "Sign in again. If this integration uses your email and password, re-enter them. If it uses cookies, sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → {cookie_url}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
         "data": {
           "email": "Email",
           "password": "Password",
@@ -27,7 +27,7 @@
       },
       "reconfigure": {
         "title": "Update Yorkshire Water login",
-        "description": "Sign in again. If this integration uses your email and password, re-enter them. If it uses cookies, sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://{cookie_domain}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
+        "description": "Sign in again. If this integration uses your email and password, re-enter them. If it uses cookies, sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → {cookie_url}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
         "data": {
           "email": "Email",
           "password": "Password",
@@ -44,7 +44,7 @@
       },
       "cookies": {
         "title": "Paste Yorkshire Water cookies",
-        "description": "Sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://{cookie_domain}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
+        "description": "Sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → {cookie_url}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
         "data": {
           "cookies": "Cookies"
         }
@@ -231,7 +231,7 @@
         "step": {
           "init": {
             "title": "Update Yorkshire Water login",
-            "description": "Home Assistant could not renew its Yorkshire Water session for meter {meter}. It will expire soon. Sign in at https://my.yorkshirewater.com, copy the cookies for https://login.yorkshirewater.com and paste them below (name=value; name2=value2, or JSON). Do not log out afterwards.",
+            "description": "Home Assistant could not renew its Yorkshire Water session for meter {meter}. It will expire soon. Sign in at {portal_url}, copy the cookies for {cookie_url} and paste them below (name=value; name2=value2, or JSON). Do not log out afterwards.",
             "data": {
               "email": "Email",
               "password": "Password",
@@ -256,7 +256,7 @@
         "step": {
           "init": {
             "title": "Update Yorkshire Water login",
-            "description": "The Yorkshire Water session for meter {meter} has expired, so no new usage data is being imported. Sign in at https://my.yorkshirewater.com, copy the cookies for https://login.yorkshirewater.com and paste them below. Do not log out afterwards.",
+            "description": "The Yorkshire Water session for meter {meter} has expired, so no new usage data is being imported. Sign in at {portal_url}, copy the cookies for {cookie_url} and paste them below. Do not log out afterwards.",
             "data": {
               "email": "Email",
               "password": "Password",

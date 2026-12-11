@@ -81,7 +81,7 @@ def password_schema(email: str | None = None) -> vol.Schema:
 
 PLACEHOLDERS = {
     "portal_url": "https://my.yorkshirewater.com",
-    "cookie_domain": "login.yorkshirewater.com",
+    "cookie_url": "https://login.yorkshirewater.com",
 }
 
 
