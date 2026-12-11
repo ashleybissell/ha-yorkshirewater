@@ -1,0 +1,330 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Yorkshire Water",
+        "description": "How do you want to sign in?",
+        "menu_options": {
+          "password": "Email and password (recommended)",
+          "cookies": "Paste browser cookies"
+        }
+      },
+      "meter": {
+        "title": "Choose a meter",
+        "description": "This account has more than one property with a smart meter. Choose one; add the integration again for the others.",
+        "data": {
+          "meter_reference": "Meter"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Yorkshire Water",
+        "description": "Sign in again. If this integration uses your email and password, re-enter them. If it uses cookies, sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://{cookie_domain}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "cookies": "Cookies"
+        }
+      },
+      "reconfigure": {
+        "title": "Update Yorkshire Water login",
+        "description": "Sign in again. If this integration uses your email and password, re-enter them. If it uses cookies, sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://{cookie_domain}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "cookies": "Cookies"
+        }
+      },
+      "password": {
+        "title": "Sign in to Yorkshire Water",
+        "description": "Use the email and password for your {portal_url} account. They are stored in Home Assistant's protected storage and used only to sign in again when the session expires.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
+      "cookies": {
+        "title": "Paste Yorkshire Water cookies",
+        "description": "Sign in at {portal_url} in your browser, open developer tools → Application (Chrome/Edge) or Storage (Firefox) → Cookies → https://{cookie_domain}, copy every cookie for that site (at least `idsrv` and `idsrv.session`) and paste them as `name=value; name2=value2`. A JSON export from a cookie-editor extension also works. Close the tab without logging out.",
+        "data": {
+          "cookies": "Cookies"
+        }
+      }
+    },
+    "error": {
+      "invalid_cookie_format": "No cookies found in that text. Paste them as name=value; name2=value2 or as JSON.",
+      "cookies_expired": "Those cookies have expired or were logged out. Sign in again and copy fresh ones.",
+      "invalid_auth": "Yorkshire Water rejected the email or password (or is now blocking scripted sign-in with its reCAPTCHA check).",
+      "cannot_connect": "Could not reach Yorkshire Water.",
+      "wrong_account": "These cookies are for an account that does not include this meter.",
+      "unknown": "Unexpected error, check the logs.",
+      "login_page_changed": "Yorkshire Water's login page has changed, so password sign-in no longer works. Paste browser cookies instead."
+    },
+    "abort": {
+      "already_configured": "This meter is already configured.",
+      "no_smart_meter": "No smart meter was found on this Yorkshire Water account.",
+      "meter_not_live": "Meter {meter} is registered but not live yet. Yorkshire Water has not finished setting up the network in your area, so there is no data to import. Try again once usage appears in your online account.",
+      "reauth_successful": "Re-authentication was successful.",
+      "reconfigure_successful": "Login updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cost and alert settings",
+        "description": "Cost settings control the cost statistic and the cost and price sensors. Yorkshire Water's daily figures cover per-litre charges only, at their standard tariff. Unusual usage compares the latest day with the median of the previous 30 days.",
+        "data": {
+          "include_sewerage": "Include sewerage charges",
+          "standing_charge": "Daily standing charge",
+          "unusual_factor": "Unusual usage: multiple of a typical day",
+          "unusual_min_excess": "Unusual usage: minimum extra litres",
+          "household_size": "Number of people in the household"
+        },
+        "data_description": {
+          "include_sewerage": "Turn off if you are not connected to the public sewer (for example septic tank or cesspit).",
+          "standing_charge": "Optional fixed charge per day, added to every day's cost. Take it from your bill (annual standing charges ÷ 365). Leave at 0 to exclude it.",
+          "unusual_factor": "A day counts as unusual when it uses at least this many times a typical day…",
+          "unusual_min_excess": "…and at least this many litres more than a typical day. This stops small absolute changes on low-use days triggering it.",
+          "household_size": "Used for the litres-per-person-per-day sensors. Leave at 0 to turn them off."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "continuous_flow": {
+        "name": "Continuous flow"
+      },
+      "unusual_usage": {
+        "name": "Unusual usage"
+      },
+      "session": {
+        "name": "Session"
+      }
+    },
+    "sensor": {
+      "latest_day_consumption": {
+        "name": "Latest day consumption"
+      },
+      "month_consumption": {
+        "name": "Consumption this month"
+      },
+      "year_consumption": {
+        "name": "Consumption this year"
+      },
+      "total_consumption": {
+        "name": "Total consumption"
+      },
+      "latest_day_cost": {
+        "name": "Latest day cost"
+      },
+      "month_cost": {
+        "name": "Cost this month"
+      },
+      "year_cost": {
+        "name": "Cost this year"
+      },
+      "total_cost": {
+        "name": "Total cost"
+      },
+      "water_rate": {
+        "name": "Water price"
+      },
+      "clean_water_rate": {
+        "name": "Clean water price"
+      },
+      "sewerage_rate": {
+        "name": "Sewerage price"
+      },
+      "account_number": {
+        "name": "Account number"
+      },
+      "account_status": {
+        "name": "Account status"
+      },
+      "meter_reference": {
+        "name": "Meter reference"
+      },
+      "meter_start_date": {
+        "name": "Meter start date"
+      },
+      "meter_status": {
+        "name": "Meter status",
+        "state": {
+          "live": "Live",
+          "pending_activation": "Awaiting activation"
+        }
+      },
+      "property_address": {
+        "name": "Property address"
+      },
+      "last_reading_date": {
+        "name": "Last reading date"
+      },
+      "last_refresh": {
+        "name": "Last refreshed"
+      },
+      "last_month_to_date_consumption": {
+        "name": "Consumption last month to date"
+      },
+      "last_month_to_date_cost": {
+        "name": "Cost last month to date"
+      },
+      "last_month_consumption": {
+        "name": "Consumption last month"
+      },
+      "last_month_cost": {
+        "name": "Cost last month"
+      },
+      "last_year_to_date_consumption": {
+        "name": "Consumption last year to date"
+      },
+      "last_year_to_date_cost": {
+        "name": "Cost last year to date"
+      },
+      "last_year_consumption": {
+        "name": "Consumption last year"
+      },
+      "last_year_cost": {
+        "name": "Cost last year"
+      },
+      "month_consumption_change": {
+        "name": "Consumption vs last month"
+      },
+      "month_cost_change": {
+        "name": "Cost vs last month"
+      },
+      "year_consumption_change": {
+        "name": "Consumption vs last year"
+      },
+      "year_cost_change": {
+        "name": "Cost vs last year"
+      },
+      "standing_charge": {
+        "name": "Standing charge"
+      },
+      "month_estimated_days": {
+        "name": "Estimated days this month"
+      },
+      "month_missing_days": {
+        "name": "Missing days this month"
+      },
+      "month_leak_days": {
+        "name": "Leak alarm days this month"
+      },
+      "latest_day_per_person": {
+        "name": "Latest day per person"
+      },
+      "average_per_person": {
+        "name": "Average per person (30 days)"
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Refresh now"
+      }
+    }
+  },
+  "issues": {
+    "session_at_risk": {
+      "title": "Yorkshire Water session is failing to renew",
+      "fix_flow": {
+        "step": {
+          "init": {
+            "title": "Update Yorkshire Water login",
+            "description": "Home Assistant could not renew its Yorkshire Water session for meter {meter}. It will expire soon. Sign in at https://my.yorkshirewater.com, copy the cookies for https://login.yorkshirewater.com and paste them below (name=value; name2=value2, or JSON). Do not log out afterwards.",
+            "data": {
+              "email": "Email",
+              "password": "Password",
+              "cookies": "Cookies"
+            }
+          }
+        },
+        "error": {
+          "invalid_cookie_format": "No cookies found in that text.",
+          "cookies_expired": "Those cookies have expired. Sign in again and copy fresh ones.",
+          "cannot_connect": "Could not reach Yorkshire Water.",
+          "invalid_auth": "Yorkshire Water rejected the session.",
+          "wrong_account": "These cookies are for a different account.",
+          "unknown": "Unexpected error, check the logs.",
+          "login_page_changed": "Yorkshire Water's login page has changed. Paste browser cookies instead."
+        }
+      }
+    },
+    "session_expired": {
+      "title": "Yorkshire Water login has expired",
+      "fix_flow": {
+        "step": {
+          "init": {
+            "title": "Update Yorkshire Water login",
+            "description": "The Yorkshire Water session for meter {meter} has expired, so no new usage data is being imported. Sign in at https://my.yorkshirewater.com, copy the cookies for https://login.yorkshirewater.com and paste them below. Do not log out afterwards.",
+            "data": {
+              "email": "Email",
+              "password": "Password",
+              "cookies": "Cookies"
+            }
+          }
+        },
+        "error": {
+          "invalid_cookie_format": "No cookies found in that text.",
+          "cookies_expired": "Those cookies have expired. Sign in again and copy fresh ones.",
+          "cannot_connect": "Could not reach Yorkshire Water.",
+          "invalid_auth": "Yorkshire Water rejected the session.",
+          "wrong_account": "These cookies are for a different account.",
+          "unknown": "Unexpected error, check the logs.",
+          "login_page_changed": "Yorkshire Water's login page has changed. Paste browser cookies instead."
+        }
+      }
+    }
+  },
+  "services": {
+    "reimport": {
+      "name": "Re-import usage",
+      "description": "Fetch usage again from a start date up to today and rewrite the Energy dashboard statistics. Use it to fix gaps or corrected readings. It always runs up to today, because each day's statistic is a running total.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Yorkshire Water meter",
+          "description": "The meter to re-import."
+        },
+        "start_date": {
+          "name": "Start date",
+          "description": "First day to fetch again."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "That Yorkshire Water entry was not found."
+    },
+    "entry_not_loaded": {
+      "message": "That Yorkshire Water entry is not loaded."
+    },
+    "session_expired": {
+      "message": "The Yorkshire Water login session has expired. Re-authenticate to continue."
+    },
+    "rate_limited": {
+      "message": "Yorkshire Water is rate limiting requests. It will be retried automatically."
+    },
+    "session_renewal_failed": {
+      "message": "The Yorkshire Water session could not be renewed: {error}"
+    },
+    "api_error": {
+      "message": "Error talking to Yorkshire Water: {error}"
+    },
+    "login_unreachable": {
+      "message": "Could not sign in to Yorkshire Water: {error}"
+    },
+    "login_rejected": {
+      "message": "Yorkshire Water rejected the saved email and password ({reason}). Re-authenticate to continue."
+    },
+    "refresh_failed": {
+      "message": "Refresh failed: {error}"
+    },
+    "reimport_session_expired": {
+      "message": "The Yorkshire Water session has expired. Re-authenticate and try again."
+    },
+    "reimport_failed": {
+      "message": "Re-import failed: {error}"
+    }
+  }
+}

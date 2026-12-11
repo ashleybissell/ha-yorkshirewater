@@ -1,0 +1,11 @@
+reimport:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: yorkshire_water
+    start_date:
+      required: true
+      selector:
+        date:

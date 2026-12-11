@@ -1,0 +1,147 @@
+{
+  "entity": {
+    "sensor": {
+      "latest_day_consumption": {
+        "default": "mdi:water"
+      },
+      "month_consumption": {
+        "default": "mdi:water"
+      },
+      "last_month_to_date_consumption": {
+        "default": "mdi:water"
+      },
+      "last_month_consumption": {
+        "default": "mdi:water"
+      },
+      "year_consumption": {
+        "default": "mdi:water"
+      },
+      "last_year_to_date_consumption": {
+        "default": "mdi:water"
+      },
+      "last_year_consumption": {
+        "default": "mdi:water"
+      },
+      "total_consumption": {
+        "default": "mdi:water-pump"
+      },
+      "latest_day_cost": {
+        "default": "mdi:cash"
+      },
+      "month_cost": {
+        "default": "mdi:cash"
+      },
+      "last_month_to_date_cost": {
+        "default": "mdi:cash"
+      },
+      "last_month_cost": {
+        "default": "mdi:cash"
+      },
+      "year_cost": {
+        "default": "mdi:cash"
+      },
+      "last_year_to_date_cost": {
+        "default": "mdi:cash"
+      },
+      "last_year_cost": {
+        "default": "mdi:cash"
+      },
+      "total_cost": {
+        "default": "mdi:cash-multiple"
+      },
+      "month_consumption_change": {
+        "default": "mdi:chart-line-variant"
+      },
+      "month_cost_change": {
+        "default": "mdi:chart-line-variant"
+      },
+      "year_consumption_change": {
+        "default": "mdi:chart-line-variant"
+      },
+      "year_cost_change": {
+        "default": "mdi:chart-line-variant"
+      },
+      "water_rate": {
+        "default": "mdi:currency-gbp"
+      },
+      "clean_water_rate": {
+        "default": "mdi:currency-gbp"
+      },
+      "sewerage_rate": {
+        "default": "mdi:currency-gbp"
+      },
+      "standing_charge": {
+        "default": "mdi:calendar-clock"
+      },
+      "latest_day_per_person": {
+        "default": "mdi:account-water"
+      },
+      "average_per_person": {
+        "default": "mdi:account-water"
+      },
+      "month_estimated_days": {
+        "default": "mdi:calendar-question"
+      },
+      "month_missing_days": {
+        "default": "mdi:calendar-remove"
+      },
+      "month_leak_days": {
+        "default": "mdi:pipe-leak"
+      },
+      "account_number": {
+        "default": "mdi:identifier"
+      },
+      "account_status": {
+        "default": "mdi:account-check"
+      },
+      "meter_reference": {
+        "default": "mdi:counter"
+      },
+      "meter_start_date": {
+        "default": "mdi:calendar-start"
+      },
+      "meter_status": {
+        "default": "mdi:signal"
+      },
+      "property_address": {
+        "default": "mdi:home-map-marker"
+      },
+      "last_reading_date": {
+        "default": "mdi:calendar-check"
+      },
+      "last_refresh": {
+        "default": "mdi:update"
+      }
+    },
+    "binary_sensor": {
+      "continuous_flow": {
+        "default": "mdi:pipe-leak",
+        "state": {
+          "off": "mdi:pipe"
+        }
+      },
+      "unusual_usage": {
+        "default": "mdi:water-alert",
+        "state": {
+          "off": "mdi:water-check"
+        }
+      },
+      "session": {
+        "default": "mdi:lan-connect",
+        "state": {
+          "off": "mdi:lan-disconnect"
+        }
+      }
+    },
+    "button": {
+      "refresh": {
+        "default": "mdi:refresh"
+      }
+    }
+  },
+  "services": {
+    "reimport": {
+      "service": "mdi:database-refresh"
+    }
+  }
+}

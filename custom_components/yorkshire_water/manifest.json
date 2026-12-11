@@ -1,0 +1,23 @@
+{
+  "domain": "yorkshire_water",
+  "name": "Yorkshire Water",
+  "codeowners": [
+    "@ashleybissell"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "recorder",
+    "repairs"
+  ],
+  "documentation": "https://github.com/ashleybissell/ha-yorkshirewater",
+  "integration_type": "device",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/ashleybissell/ha-yorkshirewater/issues",
+  "loggers": [
+    "pyyorkshirewater"
+  ],
+  "requirements": [
+    "pyyorkshirewater==1.6.0"
+  ],
+  "version": "0.1.0"
+}

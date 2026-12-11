@@ -1,0 +1,6 @@
+mypy
+pytest-cov
+pytest-homeassistant-custom-component
+pyyorkshirewater==1.6.0
+respx
+ruff

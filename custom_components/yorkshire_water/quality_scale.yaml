@@ -1,0 +1,150 @@
+# Integration Quality Scale tracking, Bronze to Platinum.
+# Custom integrations cannot be awarded a tier (only integrations in Home
+# Assistant core are reviewed and badged); this file records how the code
+# meets each rule, and why some do not apply.
+rules:
+  # ---------------------------------------------------------------- Bronze
+  action-setup:
+    status: done
+    comment: The reimport action is registered in async_setup.
+  appropriate-polling:
+    status: done
+    comment: Usage every 3 hours (Yorkshire Water publishes daily, a day or two late); session keep-alive every 10 minutes.
+  brands:
+    status: done
+    comment: Icon and logo are in the brand folder.
+  common-modules:
+    status: done
+    comment: Coordinator in coordinator.py, base entity in entity.py.
+  config-flow-test-coverage:
+    status: done
+    comment: config_flow.py and repairs.py are at 100%, enforced in CI.
+  config-flow:
+    status: done
+  dependency-transparency:
+    status: done
+    comment: pyyorkshirewater is on PyPI with public source. Whether its releases are built by public CI is the library author's choice and has not been checked.
+  docs-actions:
+    status: done
+    comment: README, "Actions".
+  docs-high-level-description:
+    status: done
+    comment: README, "What it does".
+  docs-installation-instructions:
+    status: done
+  docs-removal-instructions:
+    status: done
+    comment: README, "Removing the integration".
+  entity-event-setup:
+    status: exempt
+    comment: Entities do not subscribe to events; they read coordinator data.
+  entity-unique-id:
+    status: done
+  has-entity-name:
+    status: done
+  runtime-data:
+    status: done
+  test-before-configure:
+    status: done
+    comment: The flow signs in and reads the meters before creating the entry.
+  test-before-setup:
+    status: done
+    comment: The first refresh raises ConfigEntryAuthFailed or ConfigEntryNotReady.
+  unique-config-entry:
+    status: done
+    comment: The meter reference is the unique ID.
+
+  # ---------------------------------------------------------------- Silver
+  action-exceptions:
+    status: done
+    comment: The action raises ServiceValidationError or HomeAssistantError, with translations.
+  config-entry-unloading:
+    status: done
+  docs-configuration-parameters:
+    status: done
+    comment: README, "Configuration parameters".
+  docs-installation-parameters:
+    status: done
+    comment: README, "Configuration parameters".
+  entity-unavailable:
+    status: done
+    comment: Entities become unavailable when the coordinator fails. The session sensor deliberately stays available.
+  integration-owner:
+    status: done
+    comment: codeowners in manifest.json (set with scripts/set_owner.sh).
+  log-when-unavailable:
+    status: done
+    comment: DataUpdateCoordinator logs once when updates start failing and once on recovery.
+  parallel-updates:
+    status: done
+    comment: PARALLEL_UPDATES is set on every platform.
+  reauthentication-flow:
+    status: done
+  test-coverage:
+    status: done
+    comment: Over 95%, enforced in CI.
+
+  # ------------------------------------------------------------------ Gold
+  devices:
+    status: done
+  diagnostics:
+    status: done
+  discovery-update-info:
+    status: exempt
+    comment: The data is in a cloud account, so there is nothing on the network to discover.
+  discovery:
+    status: exempt
+    comment: The data is in a cloud account, so there is nothing on the network to discover.
+  docs-data-update:
+    status: done
+    comment: README, "Data refresh".
+  docs-examples:
+    status: done
+  docs-known-limitations:
+    status: done
+  docs-supported-devices:
+    status: done
+    comment: README, "Supported devices and functions".
+  docs-supported-functions:
+    status: done
+    comment: README, "Supported devices and functions".
+  docs-troubleshooting:
+    status: done
+  docs-use-cases:
+    status: done
+  dynamic-devices:
+    status: exempt
+    comment: Each config entry is one meter and one device; devices do not appear or disappear while running. Another property is added as another entry.
+  entity-category:
+    status: done
+  entity-device-class:
+    status: done
+  entity-disabled-by-default:
+    status: done
+    comment: Rarely used and personal sensors are disabled by default.
+  entity-translations:
+    status: done
+  exception-translations:
+    status: done
+  icon-translations:
+    status: done
+    comment: icons.json.
+  reconfiguration-flow:
+    status: done
+  repair-issues:
+    status: done
+    comment: session_at_risk and session_expired, both fixable from the Repairs panel.
+  stale-devices:
+    status: exempt
+    comment: There is a single fixed device per entry, removed with the entry.
+
+  # -------------------------------------------------------------- Platinum
+  async-dependency:
+    status: done
+    comment: pyyorkshirewater is asyncio-based (httpx).
+  inject-websession:
+    status: done
+    comment: The client is given Home Assistant's shared httpx client.
+  strict-typing:
+    status: done
+    comment: mypy --strict passes and runs in CI; the library ships py.typed.
