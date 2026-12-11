@@ -1,6 +1,9 @@
 {
   "domain": "yorkshire_water",
   "name": "Yorkshire Water",
+  "categories": [
+    "water.meters_leak_detection"
+  ],
   "codeowners": [
     "@ashleybissell"
   ],
@@ -13,9 +16,6 @@
   "integration_type": "device",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/ashleybissell/ha-yorkshirewater/issues",
-  "categories": [
-    "water.meters_leak_detection"
-  ],
   "loggers": [
     "pyyorkshirewater"
   ],
