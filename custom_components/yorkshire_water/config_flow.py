@@ -139,6 +139,12 @@ async def async_discover_meters(
         details = await client.get_meter_details(
             account_reference=prop.account_reference or None
         )
+        _LOGGER.debug(
+            "Property %s: scoped meter details -> meter %s (raw keys %s)",
+            prop.display_account_reference or "?",
+            details.meter_reference,
+            sorted(details.raw),
+        )
         live = False
         if details.meter_reference:
             current = await client.get_current_consumption(
@@ -157,6 +163,34 @@ async def async_discover_meters(
                 ),
                 live=live,
             )
+        )
+    if properties and not any(c.meter_reference for c in candidates):
+        # Yorkshire Water sometimes only answers the unscoped meter-details
+        # call (the one the website itself makes) and returns "not found"
+        # when it is scoped to a property. Try that before giving up.
+        details = await client.get_meter_details()
+        _LOGGER.debug(
+            "Unscoped meter details -> meter %s (raw keys %s)",
+            details.meter_reference,
+            sorted(details.raw),
+        )
+        if details.meter_reference:
+            current = await client.get_current_consumption(
+                meter_reference=details.meter_reference
+            )
+            first = candidates[0]
+            first.meter_reference = details.meter_reference
+            first.meter_start_date = (
+                details.start_date.isoformat() if details.start_date else None
+            )
+            first.live = current.is_meter_bau
+    if not any(c.meter_reference for c in candidates):
+        _LOGGER.warning(
+            "Yorkshire Water returned no smart meter for this login "
+            "(%d properties found). Enable debug logging for "
+            "custom_components.yorkshire_water.config_flow to see what "
+            "each lookup returned",
+            len(properties),
         )
     return client.cookies, candidates
 
