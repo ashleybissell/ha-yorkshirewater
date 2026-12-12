@@ -168,22 +168,25 @@ async def async_discover_meters(
         # Yorkshire Water sometimes only answers the unscoped meter-details
         # call (the one the website itself makes) and returns "not found"
         # when it is scoped to a property. Try that before giving up.
-        details = await client.get_meter_details()
-        _LOGGER.debug(
-            "Unscoped meter details -> meter %s (raw keys %s)",
-            details.meter_reference,
-            sorted(details.raw),
-        )
-        if details.meter_reference:
-            current = await client.get_current_consumption(
-                meter_reference=details.meter_reference
+        try:
+            details = await client.get_meter_details()
+            _LOGGER.debug(
+                "Unscoped meter details -> meter %s (raw keys %s)",
+                details.meter_reference,
+                sorted(details.raw),
             )
-            first = candidates[0]
-            first.meter_reference = details.meter_reference
-            first.meter_start_date = (
-                details.start_date.isoformat() if details.start_date else None
-            )
-            first.live = current.is_meter_bau
+            if details.meter_reference:
+                current = await client.get_current_consumption(
+                    meter_reference=details.meter_reference
+                )
+                first = candidates[0]
+                first.meter_reference = details.meter_reference
+                first.meter_start_date = (
+                    details.start_date.isoformat() if details.start_date else None
+                )
+                first.live = current.is_meter_bau
+        except YorkshireWaterError as err:
+            _LOGGER.warning("Unscoped meter lookup failed: %s", err)
     if not any(c.meter_reference for c in candidates):
         _LOGGER.warning(
             "Yorkshire Water returned no smart meter for this login "
@@ -207,9 +210,11 @@ async def _async_validate(
         cookies, candidates = await async_discover_meters(hass, cookies)
     except CookieSessionExpiredError:
         return None, [], "cookies_expired"
-    except YorkshireWaterAuthError:
+    except YorkshireWaterAuthError as err:
+        _LOGGER.warning("Yorkshire Water rejected the cookies: %r", err)
         return None, [], "invalid_auth"
-    except YorkshireWaterError:
+    except YorkshireWaterError as err:
+        _LOGGER.warning("Could not reach Yorkshire Water with cookies: %r", err)
         return None, [], "cannot_connect"
     except Exception:
         _LOGGER.exception("Unexpected error validating Yorkshire Water cookies")
@@ -224,13 +229,15 @@ async def _async_validate_password(
     try:
         cookies = await async_password_login(hass, email.strip(), password)
     except PasswordLoginError as err:
+        _LOGGER.warning("Yorkshire Water password sign-in failed: %s", err.reason)
         return None, [], err.reason
     except Exception:
         _LOGGER.exception("Unexpected error during Yorkshire Water login")
         return None, [], "unknown"
     try:
         cookies, candidates = await async_discover_meters(hass, cookies)
-    except YorkshireWaterError:
+    except YorkshireWaterError as err:
+        _LOGGER.warning("Signed in, but looking up meters failed: %r", err)
         return None, [], "cannot_connect"
     except Exception:
         _LOGGER.exception("Unexpected error looking up Yorkshire Water meters")
