@@ -119,6 +119,15 @@ async def test_discover_meters_unscoped_fallback(hass: HomeAssistant) -> None:
     assert candidates[0].live
     assert candidates[0].account_reference == "acc"
 
+    # The unscoped call erroring must not abort setup with a network error.
+    client = _fake_client([_fake_property()])
+    client.get_meter_details = AsyncMock(
+        side_effect=[MagicMock(meter_reference=None, start_date=None, raw={}), YorkshireWaterError("500")]
+    )
+    with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
+        _, candidates = await async_discover_meters(hass, {"idsrv": "a"})
+    assert candidates[0].meter_reference is None
+
     # Still nothing: no meter, and a warning is logged rather than a crash.
     client = _fake_client([_fake_property()], meter_ref=None)
     with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
