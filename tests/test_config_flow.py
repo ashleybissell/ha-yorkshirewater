@@ -107,6 +107,25 @@ async def test_discover_meters_property_without_meter(hass: HomeAssistant) -> No
     client.get_current_consumption.assert_not_awaited()
 
 
+async def test_discover_meters_unscoped_fallback(hass: HomeAssistant) -> None:
+    """Scoped lookups find nothing but the unscoped one does."""
+    client = _fake_client([_fake_property()])
+    scoped = MagicMock(meter_reference=None, start_date=None, raw={})
+    unscoped = MagicMock(meter_reference=METER, start_date=date(2026, 11, 1), raw={"meterReference": METER})
+    client.get_meter_details = AsyncMock(side_effect=[scoped, unscoped])
+    with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
+        _, candidates = await async_discover_meters(hass, {"idsrv": "a"})
+    assert candidates[0].meter_reference == METER
+    assert candidates[0].live
+    assert candidates[0].account_reference == "acc"
+
+    # Still nothing: no meter, and a warning is logged rather than a crash.
+    client = _fake_client([_fake_property()], meter_ref=None)
+    with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
+        _, candidates = await async_discover_meters(hass, {"idsrv": "a"})
+    assert candidates[0].meter_reference is None
+
+
 async def test_discover_meters_no_properties(hass: HomeAssistant) -> None:
     client = _fake_client([])
     with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
