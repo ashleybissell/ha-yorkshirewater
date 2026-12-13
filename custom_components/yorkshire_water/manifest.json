@@ -19,8 +19,8 @@
   "loggers": [
     "yorkshirewater_client"
   ],
-    "requirements": [
-        "yorkshirewater-client@https://github.com/ashleybissell/yorkshirewater-client/archive/refs/tags/v0.1.0.zip"
-    ],
+  "requirements": [
+    "yorkshirewater-client@https://github.com/ashleybissell/yorkshirewater-client/archive/refs/tags/v0.1.0.zip"
+  ],
   "version": "0.1.0"
 }
