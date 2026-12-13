@@ -9,3 +9,6 @@ venv/
 .idea/
 .vscode/
 *.zip
+
+# Visual Studio files.
+.vs

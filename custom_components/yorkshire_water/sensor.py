@@ -15,10 +15,12 @@ from homeassistant.components.sensor import (
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from pyyorkshirewater import MeterStatus
+from homeassistant.util import dt as dt_util
+from yorkshirewater_client import Instalment, MeterStatus, PropertyDetail
 
 from . import YorkshireWaterConfigEntry
 from .const import (
+    CONF_ACCOUNT_REFERENCE,
     CONF_ACCOUNT_STATUS,
     CONF_ADDRESS,
     CONF_DISPLAY_ACCOUNT_REFERENCE,
@@ -66,9 +68,10 @@ def _latest_attrs(c: YorkshireWaterCoordinator, d: YorkshireWaterData) -> dict[s
     if day is None:
         return {}
     attrs: dict[str, Any] = {
-        "date": day.point_date.isoformat() if day.point_date else None,
-        "estimated": day.is_estimated,
-        "continuous_flow_alarm": day.continuous_flow_alarm,
+        "date": day.day.isoformat() if day.day else None,
+        "estimated": day.estimated,
+        "continuous_flow_alarm": day.leak_alarm,
+        "priced": not day.unpriced,
     }
     if (a := d.latest_assessment) is not None and a.typical_litres is not None:
         attrs["typical_litres"] = a.typical_litres
@@ -76,7 +79,7 @@ def _latest_attrs(c: YorkshireWaterCoordinator, d: YorkshireWaterData) -> dict[s
 
 
 def _meter_status(c: YorkshireWaterCoordinator, d: YorkshireWaterData) -> str:
-    if d.current is not None and d.current.is_meter_bau:
+    if d.current is not None and d.current.is_live:
         return MeterStatus.LIVE.value
     return MeterStatus.PENDING_ACTIVATION.value
 
@@ -84,7 +87,7 @@ def _meter_status(c: YorkshireWaterCoordinator, d: YorkshireWaterData) -> str:
 def _last_reading(c: YorkshireWaterCoordinator, d: YorkshireWaterData) -> date | None:
     if d.current is not None and d.current.latest_data_date:
         return d.current.latest_data_date
-    return d.latest_day.point_date if d.latest_day else None
+    return d.latest_day.day if d.latest_day else None
 
 
 def _entry(key: str) -> ValueFn:
@@ -123,7 +126,7 @@ def _period_sensors(
             native_unit_of_measurement=UnitOfVolume.LITERS,
             suggested_display_precision=0,
             entity_registry_enabled_default=enabled,
-            value_fn=lambda c, d: (p.litres if (p := d.period(period)) else None),
+            value_fn=lambda c, d: p.litres if (p := d.period(period)) else None,
             attr_fn=_period_attrs(period, include_cost=False),
         ),
         YorkshireWaterSensorDescription(
@@ -133,7 +136,7 @@ def _period_sensors(
             native_unit_of_measurement=CURRENCY,
             suggested_display_precision=2,
             entity_registry_enabled_default=enabled,
-            value_fn=lambda c, d: (p.cost if (p := d.period(period)) else None),
+            value_fn=lambda c, d: p.cost if (p := d.period(period)) else None,
             attr_fn=_period_attrs(period, include_cost=True),
         ),
     )
@@ -188,7 +191,7 @@ SENSORS: tuple[YorkshireWaterSensorDescription, ...] = (
         device_class=SensorDeviceClass.WATER,
         native_unit_of_measurement=UnitOfVolume.LITERS,
         suggested_display_precision=0,
-        value_fn=lambda c, d: d.latest_day.total_consumption_litres if d.latest_day else None,
+        value_fn=lambda c, d: d.latest_day.litres if d.latest_day else None,
         attr_fn=_latest_attrs,
     ),
     YorkshireWaterSensorDescription(
@@ -208,13 +211,9 @@ SENSORS: tuple[YorkshireWaterSensorDescription, ...] = (
     *_period_sensors(PERIOD_LAST_YEAR_TO_DATE, "last_year_to_date", enabled=False),
     *_period_sensors(PERIOD_LAST_YEAR, "last_year", enabled=False),
     # --- comparisons ------------------------------------------------------
-    _change_sensor(
-        "month_consumption_change", PERIOD_MONTH, PERIOD_LAST_MONTH_TO_DATE, "litres"
-    ),
+    _change_sensor("month_consumption_change", PERIOD_MONTH, PERIOD_LAST_MONTH_TO_DATE, "litres"),
     _change_sensor("month_cost_change", PERIOD_MONTH, PERIOD_LAST_MONTH_TO_DATE, "cost"),
-    _change_sensor(
-        "year_consumption_change", PERIOD_YEAR, PERIOD_LAST_YEAR_TO_DATE, "litres"
-    ),
+    _change_sensor("year_consumption_change", PERIOD_YEAR, PERIOD_LAST_YEAR_TO_DATE, "litres"),
     _change_sensor("year_cost_change", PERIOD_YEAR, PERIOD_LAST_YEAR_TO_DATE, "cost"),
     # --- running totals ---------------------------------------------------
     YorkshireWaterSensorDescription(
@@ -356,6 +355,105 @@ SENSORS: tuple[YorkshireWaterSensorDescription, ...] = (
 )
 
 
+# ----------------------------------------------------------------- billing
+
+
+def _next_instalment(d: YorkshireWaterData) -> Instalment | None:
+    if d.billing is None:
+        return None
+    return d.billing.next_instalment(dt_util.now().date())
+
+
+def _billing(fn: Callable[[PropertyDetail], Any]) -> ValueFn:
+    return lambda c, d: fn(d.billing) if d.billing is not None else None
+
+
+BILLING_SENSORS: tuple[YorkshireWaterSensorDescription, ...] = (
+    YorkshireWaterSensorDescription(
+        key="balance_outstanding",
+        translation_key="balance_outstanding",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY,
+        suggested_display_precision=2,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_billing(lambda b: b.balance_outstanding),
+        attr_fn=lambda c, d: (
+            {"in_credit": d.billing.balance_outstanding < 0}
+            if d.billing and d.billing.balance_outstanding is not None
+            else {}
+        ),
+    ),
+    YorkshireWaterSensorDescription(
+        key="last_payment_amount",
+        translation_key="last_payment_amount",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY,
+        suggested_display_precision=2,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        # Yorkshire Water reports money paid in as a negative number.
+        value_fn=_billing(lambda b: abs(b.last_payment) if b.last_payment is not None else None),
+    ),
+    YorkshireWaterSensorDescription(
+        key="last_payment_date",
+        translation_key="last_payment_date",
+        device_class=SensorDeviceClass.DATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_billing(lambda b: b.last_payment_date),
+    ),
+    YorkshireWaterSensorDescription(
+        key="next_payment_date",
+        translation_key="next_payment_date",
+        device_class=SensorDeviceClass.DATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda c, d: i.due if (i := _next_instalment(d)) else None,
+    ),
+    YorkshireWaterSensorDescription(
+        key="next_payment_amount",
+        translation_key="next_payment_amount",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=CURRENCY,
+        suggested_display_precision=2,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda c, d: i.amount if (i := _next_instalment(d)) else None,
+    ),
+    YorkshireWaterSensorDescription(
+        key="payment_plan_end_date",
+        translation_key="payment_plan_end_date",
+        device_class=SensorDeviceClass.DATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_billing(lambda b: b.plan.end if b.plan else None),
+        attr_fn=lambda c, d: (
+            {
+                "frequency": d.billing.plan.frequency,
+                "instalments": d.billing.plan.instalment_count,
+            }
+            if d.billing and d.billing.plan
+            else {}
+        ),
+    ),
+    YorkshireWaterSensorDescription(
+        key="payment_method",
+        translation_key="payment_method",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=_billing(lambda b: b.payment_method),
+        attr_fn=lambda c, d: (
+            {"direct_debit": d.billing.is_direct_debit, "paperless": d.billing.is_paperless}
+            if d.billing
+            else {}
+        ),
+    ),
+    YorkshireWaterSensorDescription(
+        key="account_start_date",
+        translation_key="account_start_date",
+        device_class=SensorDeviceClass.DATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=_billing(lambda b: b.account_start_date),
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: YorkshireWaterConfigEntry,
@@ -363,7 +461,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up sensors."""
     coordinator = entry.runtime_data
-    async_add_entities(YorkshireWaterSensor(coordinator, d) for d in SENSORS)
+    descriptions = SENSORS
+    if entry.data.get(CONF_ACCOUNT_REFERENCE):
+        descriptions = (*SENSORS, *BILLING_SENSORS)
+    async_add_entities(YorkshireWaterSensor(coordinator, d) for d in descriptions)
 
 
 class YorkshireWaterSensor(YorkshireWaterEntity, SensorEntity):

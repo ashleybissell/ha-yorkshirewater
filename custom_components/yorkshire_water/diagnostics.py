@@ -1,9 +1,9 @@
 """Diagnostics for Yorkshire Water.
 
 Besides the usual summary, this includes the raw responses from Yorkshire
-Water, in particular the property detail endpoint, which the library leaves
-unparsed. That is where billing, payment and tariff fields would be if
-Yorkshire Water exposes them. Personal data is redacted by key name.
+Water, the library's recent request log (paths and status codes only) and its
+rate-limit state, so API changes can be diagnosed without a debugger.
+Personal data is redacted by key name.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from datetime import date, datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from pyyorkshirewater import YorkshireWaterError
+from yorkshirewater_client import YorkshireWaterError
 
 from . import YorkshireWaterConfigEntry
 from .const import CONF_ACCOUNT_REFERENCE
@@ -113,18 +113,13 @@ async def async_get_config_entry_diagnostics(
         await _capture("property_detail", client.get_property_detail(account_reference))
     else:
         raw["property_detail"] = {"error": "No account reference stored for this entry"}
+    await _capture("meter_details", client.get_meter_details(account_reference))
     await _capture(
-        "meter_details", client.get_meter_details(account_reference=account_reference)
+        "current_consumption", client.get_current_consumption(coordinator.meter_reference)
     )
-    await _capture(
-        "current_consumption",
-        client.get_current_consumption(meter_reference=coordinator.meter_reference),
-    )
-    await _capture(
-        "your_usage", client.get_your_usage(meter_reference=coordinator.meter_reference)
-    )
-    if isinstance(raw.get("your_usage"), list):
-        raw["your_usage"] = [getattr(p, "raw", p) for p in raw["your_usage"]]
+    await _capture("monthly_usage", client.get_monthly_usage(coordinator.meter_reference))
+    if isinstance(raw.get("monthly_usage"), list):
+        raw["monthly_usage"] = [getattr(p, "raw", p) for p in raw["monthly_usage"]]
     await _capture("customer_detail_keys", client.get_customer())
     if isinstance(raw.get("customer_detail_keys"), dict):
         # Only the field names: everything here is personal.
@@ -174,6 +169,10 @@ async def async_get_config_entry_diagnostics(
                     ],
                 },
                 "summary": summary,
+                "library": {
+                    "recent_calls": client.calls,
+                    "rate_limit": client.rate_limit,
+                },
                 "latest_day_raw": latest,
                 "raw": raw,
             }

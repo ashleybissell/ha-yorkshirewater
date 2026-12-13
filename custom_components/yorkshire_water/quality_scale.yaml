@@ -23,7 +23,7 @@ rules:
     status: done
   dependency-transparency:
     status: done
-    comment: pyyorkshirewater is on PyPI with public source. Whether its releases are built by public CI is the library author's choice and has not been checked.
+    comment: yorkshirewater-client is public source (github.com/ashleybissell/yorkshirewater-client), built and tested by public CI, and installed from a tagged GitHub release archive. It is not published to PyPI.
   docs-actions:
     status: done
     comment: README, "Actions".
@@ -141,7 +141,7 @@ rules:
   # -------------------------------------------------------------- Platinum
   async-dependency:
     status: done
-    comment: pyyorkshirewater is asyncio-based (httpx).
+    comment: yorkshirewater-client is asyncio-based (httpx).
   inject-websession:
     status: done
     comment: The client is given Home Assistant's shared httpx client.

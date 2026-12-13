@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Uses the new `yorkshirewater-client` library instead of `pyyorkshirewater`. It looks up the meter with the account number form the website itself uses, which fixes "No smart meter found" on accounts where the old library got a 404.
+- The library signs in again from the saved email and password when the session expires, and honours Yorkshire Water's rate limit (a quiet retry, no repair issue).
+- New billing sensors (diagnostic): balance outstanding, last payment amount and date, next payment date and amount, payment plan end date. Payment method and account start date are disabled by default.
+- Days Yorkshire Water has not priced yet (litres but a cost of 0.00) are left out of the cost statistic and price sensors until priced, instead of counting as free.
+- A CAPTCHA at sign-in is reported as its own error, pointing to the cookie method.
+- Diagnostics include the library's recent request log and rate-limit state.
+
 ## 0.1.0
 
 - First release.

@@ -7,7 +7,7 @@ A custom integration that imports daily usage from your Yorkshire Water smart me
 
 **This project is unofficial and is not affiliated with, endorsed by or supported by Yorkshire Water Services Limited.** Yorkshire Water is a trademark of its owner; the icon here is a generic one.
 
-It is unofficial. It uses the same private API as my.yorkshirewater.com, through the [`pyyorkshirewater`](https://pypi.org/project/pyyorkshirewater/) library, so it can stop working whenever Yorkshire Water changes their site.
+It is unofficial. It uses the same private API as my.yorkshirewater.com, through the [`yorkshirewater-client`](https://github.com/ashleybissell/yorkshirewater-client) library (same author, installed by Home Assistant from a tagged GitHub release), so it can stop working whenever Yorkshire Water changes their site.
 
 ## What it does
 
@@ -210,7 +210,7 @@ data:
 
 Go to **Actions → Release → Run workflow** and enter the version (for example `0.2.0`; use `0.3.0-beta.1` for a pre-release). The workflow first runs the same checks as every push (Hassfest, the HACS validator, lint, mypy and the tests) and stops if any fail. Then it writes the version into `manifest.json`, commits it to the branch you ran it from, tags that commit `v0.2.0`, and publishes a GitHub release with a zip. You never edit the manifest version by hand. Add notes for the release to `CHANGELOG.md` before running it.
 
-The workflow pushes a commit, so if the default branch is protected, allow GitHub Actions to push to it. The library pin in `manifest.json` must match `requirements_test.txt` (a test checks this); Dependabot proposes updates to the latter.
+The workflow pushes a commit, so if the default branch is protected, allow GitHub Actions to push to it. The library requirement in `manifest.json` must match `requirements_test.txt` (a test checks this). It points at a tag of the library repository, so push and tag the library (for example `v0.1.0`) before releasing the integration; Dependabot proposes updates to the latter.
 
 ## Development
 

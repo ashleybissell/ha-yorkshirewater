@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,9 +9,20 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pyyorkshirewater import (
-    CookieSessionExpiredError,
-    YorkshireWaterAuthError,
+from yorkshirewater_client import (
+    AuthError,
+    CallRecord,
+    CannotConnectError,
+    CaptchaRequiredError,
+    CurrentConsumption,
+    Discovery,
+    InvalidCredentialsError,
+    LoginPageChangedError,
+    Meter,
+    MeterDetails,
+    Property,
+    RateLimitError,
+    SessionExpiredError,
     YorkshireWaterError,
 )
 
@@ -29,7 +39,6 @@ from custom_components.yorkshire_water.const import (
     CONF_PASSWORD,
     DOMAIN,
 )
-from custom_components.yorkshire_water.password_login import PasswordLoginError
 from custom_components.yorkshire_water.repairs import async_create_fix_flow
 
 METER = "YW123456"
@@ -66,59 +75,89 @@ async def _start(hass: HomeAssistant, step: str) -> dict:
 # ---------------------------------------------------------------- discovery
 
 
-def _fake_property(account: str | None = "acc", display: str | None = "disp"):
-    prop = MagicMock()
-    prop.account_reference = account
-    prop.display_account_reference = display
-    prop.account_status = "Live"
-    prop.address.formatted.return_value = "1 Test Street"
-    return prop
+def _lib_meter(ref: str | None = METER, live: bool = True, with_prop: bool = True) -> Meter:
+    prop = (
+        Property.from_api(
+            {
+                "accountReference": "opaque",
+                "displayAccountReference": "1234567890123456",
+                "accountStatus": "Live",
+                "address": {
+                    "houseNumber": "1",
+                    "addressLine1": "Test Street",
+                    "postcode": "LS1 1AA",
+                },
+            }
+        )
+        if with_prop
+        else None
+    )
+    details = (
+        MeterDetails.from_api({"meterReference": ref, "installedDate": "2026-11-01T00:00:00"})
+        if ref
+        else MeterDetails.empty()
+    )
+    current = CurrentConsumption.from_api({"isMeterBau": live}) if ref else None
+    return Meter(prop, details, current, "123456789012345")
 
 
-def _fake_client(properties, meter_ref=METER, live=True, start=date(2026, 11, 1)):
+def _fake_client(meters: list[Meter], calls: list[CallRecord] | None = None) -> MagicMock:
     client = MagicMock()
     client.cookies = {"idsrv": "rotated"}
-    client.login = AsyncMock()
-    client.iter_properties = AsyncMock(return_value=properties)
-    details = MagicMock(meter_reference=meter_ref, start_date=start)
-    client.get_meter_details = AsyncMock(return_value=details)
-    client.get_current_consumption = AsyncMock(return_value=MagicMock(is_meter_bau=live))
+    client.sign_in = AsyncMock()
+    client.discover_meters = AsyncMock(return_value=Discovery(meters, calls or []))
     return client
 
 
-async def test_discover_meters_with_properties(hass: HomeAssistant) -> None:
-    client = _fake_client([_fake_property(), _fake_property("b", "d2")])
-    with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
-        cookies, candidates = await async_discover_meters(hass, {"idsrv": "a"})
+async def test_discover_meters(hass: HomeAssistant) -> None:
+    client = _fake_client(
+        [_lib_meter(), _lib_meter(ref=None), _lib_meter(live=False, with_prop=False)]
+    )
+    with patch(f"{CFG}.YorkshireWaterClient", return_value=client) as cls:
+        cookies, candidates = await async_discover_meters(
+            hass, cookies={"idsrv": "a"}, email="me@example.com", password="pw"
+        )
     assert cookies == {"idsrv": "rotated"}
-    assert [c.meter_reference for c in candidates] == [METER, METER]
-    assert candidates[0].live
-    assert candidates[0].meter_start_date == "2026-11-01"
+    assert cls.call_args.kwargs == {
+        "cookies": {"idsrv": "a"},
+        "email": "me@example.com",
+        "password": "pw",
+    }
+    client.sign_in.assert_awaited_once()
+    first, second, third = candidates
+    assert first.meter_reference == METER
+    assert first.live
+    assert first.meter_start_date == "2026-11-01"
+    # The opaque token is what billing needs; the display number is for titles.
+    assert first.account_reference == "opaque"
+    assert first.display_account_reference == "1234567890123456"
+    assert first.address == "1, Test Street, LS1 1AA"
+    assert second.meter_reference is None
+    assert not second.live
+    assert third.account_reference is None
+    assert third.address is None
+    assert not third.live
 
 
-async def test_discover_meters_property_without_meter(hass: HomeAssistant) -> None:
-    client = _fake_client([_fake_property("", "")], meter_ref=None, start=None)
-    with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
-        _, candidates = await async_discover_meters(hass, {"idsrv": "a"})
+async def test_discover_meters_none_found_logs_calls(hass: HomeAssistant) -> None:
+    calls = [
+        CallRecord("/account/smartmeter/meter-details", 404, []),
+        CallRecord("/x", None, [], "boom"),
+    ]
+    client = _fake_client([_lib_meter(ref=None)], calls)
+    with patch(f"{CFG}.YorkshireWaterClient", return_value=client), patch(f"{CFG}._LOGGER") as log:
+        _, candidates = await async_discover_meters(hass, cookies={"idsrv": "a"})
     assert candidates[0].meter_reference is None
-    assert candidates[0].account_reference is None
-    assert candidates[0].meter_start_date is None
-    assert not candidates[0].live
-    client.get_current_consumption.assert_not_awaited()
+    message = log.warning.call_args.args[0] % log.warning.call_args.args[1:]
+    assert "returned no smart meter" in message
+    assert "meter-details -> 404" in message
+    assert "/x -> boom" in message
 
-
-async def test_discover_meters_no_properties(hass: HomeAssistant) -> None:
+    # Nothing at all (no properties, no calls) still logs rather than crashing.
     client = _fake_client([])
     with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
-        _, candidates = await async_discover_meters(hass, {"idsrv": "a"})
-    assert len(candidates) == 1
-    assert candidates[0].account_reference is None
-    assert candidates[0].live
-
-    client = _fake_client([], start=None)
-    with patch(f"{CFG}.YorkshireWaterClient", return_value=client):
-        _, candidates = await async_discover_meters(hass, {"idsrv": "a"})
-    assert candidates[0].meter_start_date is None
+        _, candidates = await async_discover_meters(hass, cookies={"idsrv": "a"})
+    assert candidates == []
 
 
 # --------------------------------------------------------------- validation
@@ -127,41 +166,35 @@ async def test_discover_meters_no_properties(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize(
     ("exc", "key"),
     [
-        (CookieSessionExpiredError("x"), "cookies_expired"),
-        (YorkshireWaterAuthError("x"), "invalid_auth"),
+        (SessionExpiredError("x"), "cookies_expired"),
+        (InvalidCredentialsError("x"), "invalid_auth"),
+        (CaptchaRequiredError("x"), "captcha_required"),
+        (LoginPageChangedError("x"), "login_page_changed"),
+        (AuthError("x"), "invalid_auth"),
+        (RateLimitError("x", retry_after=5), "rate_limited"),
+        (CannotConnectError("x"), "cannot_connect"),
         (YorkshireWaterError("x"), "cannot_connect"),
         (RuntimeError("x"), "unknown"),
     ],
 )
-async def test_validate_cookie_errors(hass: HomeAssistant, exc: Exception, key: str) -> None:
+async def test_validate_errors(hass: HomeAssistant, exc: Exception, key: str) -> None:
     with patch(f"{CFG}.async_discover_meters", side_effect=exc):
         assert await _async_validate(hass, "idsrv=a") == (None, [], key)
-
-
-async def test_validate_cookie_success(hass: HomeAssistant) -> None:
-    with patch(f"{CFG}.async_discover_meters", return_value=({"a": "b"}, [_meter()])):
-        cookies, candidates, error = await _async_validate(hass, "idsrv=a")
-    assert (cookies, len(candidates), error) == ({"a": "b"}, 1, None)
-
-
-@pytest.mark.parametrize(
-    ("login_exc", "discover_exc", "key"),
-    [
-        (PasswordLoginError("invalid_auth"), None, "invalid_auth"),
-        (PasswordLoginError("login_page_changed"), None, "login_page_changed"),
-        (RuntimeError("x"), None, "unknown"),
-        (None, YorkshireWaterError("x"), "cannot_connect"),
-        (None, RuntimeError("x"), "unknown"),
-    ],
-)
-async def test_validate_password_errors(
-    hass: HomeAssistant, login_exc, discover_exc, key: str
-) -> None:
-    with (
-        patch(f"{CFG}.async_password_login", side_effect=login_exc, return_value={"idsrv": "a"}),
-        patch(f"{CFG}.async_discover_meters", side_effect=discover_exc, return_value=({}, [])),
-    ):
         assert await _async_validate_password(hass, " me@example.com ", "pw") == (None, [], key)
+
+
+async def test_validate_bad_cookie_text(hass: HomeAssistant) -> None:
+    assert await _async_validate(hass, "garbage") == (None, [], "invalid_cookie_format")
+
+
+async def test_validate_success(hass: HomeAssistant) -> None:
+    with patch(f"{CFG}.async_discover_meters", return_value=({"a": "b"}, [_meter()])) as discover:
+        cookies, candidates, error = await _async_validate(hass, "idsrv=a")
+        assert (cookies, len(candidates), error) == ({"a": "b"}, 1, None)
+        assert discover.call_args.kwargs["cookies"] == {"idsrv": "a"}
+        await _async_validate_password(hass, " me@example.com ", "pw")
+        assert discover.call_args.kwargs["email"] == "me@example.com"
+        assert discover.call_args.kwargs["password"] == "pw"
 
 
 # ------------------------------------------------------------- user config
@@ -188,7 +221,7 @@ async def test_menu_and_cookie_flow_single_meter(hass: HomeAssistant) -> None:
 
 @pytest.mark.parametrize(
     ("exc", "key"),
-    [(CookieSessionExpiredError("x"), "cookies_expired"), (YorkshireWaterError("x"), "cannot_connect")],
+    [(SessionExpiredError("x"), "cookies_expired"), (YorkshireWaterError("x"), "cannot_connect")],
 )
 async def test_cookie_flow_error_then_retry(hass: HomeAssistant, exc, key) -> None:
     result = await _start(hass, "cookies")
@@ -202,7 +235,7 @@ async def test_cookie_flow_error_then_retry(hass: HomeAssistant, exc, key) -> No
 
 async def test_password_flow_error(hass: HomeAssistant) -> None:
     result = await _start(hass, "password")
-    with patch(f"{CFG}.async_password_login", side_effect=PasswordLoginError("invalid_auth")):
+    with patch(f"{CFG}.async_discover_meters", side_effect=InvalidCredentialsError("bad")):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "bad"}
         )
@@ -254,7 +287,9 @@ async def test_multiple_meters_show_picker(hass: HomeAssistant) -> None:
         )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "meter"
-    labels = [o["label"] for o in result["data_schema"].schema[CONF_METER_REFERENCE].config["options"]]
+    labels = [
+        o["label"] for o in result["data_schema"].schema[CONF_METER_REFERENCE].config["options"]
+    ]
     assert labels == [
         "1 Test Street (meter M1)",
         "999 (meter M2, not live yet)",
@@ -275,8 +310,9 @@ async def test_reauth_cookie_entry(hass: HomeAssistant) -> None:
     entry = _entry(hass=hass)
     result = await entry.start_reauth_flow(hass)
     assert result["step_id"] == "reauth_confirm"
-    with patch(f"{CFG}.async_discover_meters", return_value=({"idsrv": "new"}, [_meter()])), patch(
-        "custom_components.yorkshire_water.async_setup_entry", return_value=True
+    with (
+        patch(f"{CFG}.async_discover_meters", return_value=({"idsrv": "new"}, [_meter()])),
+        patch("custom_components.yorkshire_water.async_setup_entry", return_value=True),
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_COOKIES: "idsrv=new"}
@@ -292,7 +328,6 @@ async def test_reauth_password_entry(hass: HomeAssistant) -> None:
     # The saved email is pre-filled.
     assert result["data_schema"] is not None
     with (
-        patch(f"{CFG}.async_password_login", return_value={"idsrv": "n"}),
         patch(f"{CFG}.async_discover_meters", return_value=({"idsrv": "n"}, [_meter()])),
         patch("custom_components.yorkshire_water.async_setup_entry", return_value=True),
     ):
@@ -309,7 +344,7 @@ async def test_reconfigure_errors(hass: HomeAssistant) -> None:
     result = await entry.start_reconfigure_flow(hass)
     assert result["step_id"] == "reconfigure"
 
-    with patch(f"{CFG}.async_discover_meters", side_effect=CookieSessionExpiredError("x")):
+    with patch(f"{CFG}.async_discover_meters", side_effect=SessionExpiredError("x")):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_COOKIES: "idsrv=a"}
         )
@@ -410,3 +445,12 @@ async def test_repair_flow_entry_missing(hass: HomeAssistant) -> None:
     flow.hass = hass
     result = await flow.async_step_init()
     assert result["type"] is FlowResultType.ABORT
+
+
+async def test_password_flow_captcha_error(hass: HomeAssistant) -> None:
+    result = await _start(hass, "password")
+    with patch(f"{CFG}.async_discover_meters", side_effect=CaptchaRequiredError("c")):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_EMAIL: "me@example.com", CONF_PASSWORD: "pw"}
+        )
+    assert result["errors"] == {"base": "captcha_required"}

@@ -86,19 +86,19 @@ class ContinuousFlowSensor(YorkshireWaterEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         """Return True if a continuous flow alarm is active."""
         current = self.coordinator.data.current
-        return current.continuous_flow_alarm_state if current else None
+        return current.leak_alarm if current else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return leak details."""
         current = self.coordinator.data.current
-        if not current or not current.continuous_flow_alarm_details:
+        if not current or not current.alarms:
             return None
-        alarm = current.continuous_flow_alarm_details[0]
+        alarm = current.alarms[0]
         return {
-            "flow_litres_per_hour": alarm.continuous_flow_l_per_h,
+            "flow_litres_per_hour": alarm.litres_per_hour,
             "estimated_cost_per_day": alarm.cost_per_day,
-            "alarm_start": alarm.alarm_start.isoformat() if alarm.alarm_start else None,
+            "alarm_start": alarm.started.isoformat() if alarm.started else None,
         }
 
 

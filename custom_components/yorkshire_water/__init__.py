@@ -12,9 +12,9 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.recorder import get_instance
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import slugify
-from pyyorkshirewater import YorkshireWaterClient
+from yorkshirewater_client import YorkshireWaterClient
 
-from .const import CONF_COOKIES, CONF_METER_REFERENCE, DOMAIN
+from .const import CONF_COOKIES, CONF_EMAIL, CONF_METER_REFERENCE, CONF_PASSWORD, DOMAIN
 from .coordinator import YorkshireWaterCoordinator
 from .http_client import create_http_client
 
@@ -62,8 +62,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: YorkshireWaterConfigEntr
     """Set up Yorkshire Water from a config entry."""
     http = create_http_client(hass)
 
-    client = YorkshireWaterClient(cookies=dict(entry.data[CONF_COOKIES]), http_client=http)
-    coordinator = YorkshireWaterCoordinator(hass, entry, client, http)
+    client = YorkshireWaterClient(
+        http,
+        cookies=dict(entry.data.get(CONF_COOKIES) or {}),
+        email=entry.data.get(CONF_EMAIL),
+        password=entry.data.get(CONF_PASSWORD),
+    )
+    coordinator = YorkshireWaterCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 

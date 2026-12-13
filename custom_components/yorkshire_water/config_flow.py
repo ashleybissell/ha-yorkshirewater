@@ -26,9 +26,15 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-from pyyorkshirewater import (
-    CookieSessionExpiredError,
-    YorkshireWaterAuthError,
+from yorkshirewater_client import (
+    AuthError,
+    CaptchaRequiredError,
+    InvalidCredentialsError,
+    LoginPageChangedError,
+    Meter,
+    MeterStatus,
+    RateLimitError,
+    SessionExpiredError,
     YorkshireWaterClient,
     YorkshireWaterError,
 )
@@ -57,7 +63,6 @@ from .const import (
 )
 from .cookies import parse_cookies
 from .http_client import create_http_client
-from .password_login import PasswordLoginError, async_password_login
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,7 +76,9 @@ def password_schema(email: str | None = None) -> vol.Schema:
     key = vol.Required(CONF_EMAIL, default=email) if email else vol.Required(CONF_EMAIL)
     return vol.Schema(
         {
-            key: TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")),
+            key: TextSelector(
+                TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+            ),
             vol.Required(CONF_PASSWORD): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
             ),
@@ -110,98 +117,98 @@ class MeterCandidate:
         }
 
 
+def _candidate(meter: Meter) -> MeterCandidate:
+    prop = meter.prop
+    start = meter.details.start_date
+    return MeterCandidate(
+        account_reference=prop.account_reference if prop else None,
+        display_account_reference=prop.display_account_reference if prop else None,
+        account_status=prop.account_status if prop else None,
+        address=(prop.address.formatted() or None) if prop else None,
+        meter_reference=meter.reference,
+        meter_start_date=start.isoformat() if start else None,
+        live=meter.status is MeterStatus.LIVE,
+    )
+
+
 async def async_discover_meters(
-    hass: HomeAssistant, cookies: dict[str, str]
+    hass: HomeAssistant,
+    *,
+    cookies: dict[str, str] | None = None,
+    email: str | None = None,
+    password: str | None = None,
 ) -> tuple[dict[str, str], list[MeterCandidate]]:
-    """Log in and list each property's meter. Returns the rotated cookies too."""
-    http = create_http_client(hass)
-    client = YorkshireWaterClient(cookies=cookies, http_client=http)
-    await client.login()
-    candidates: list[MeterCandidate] = []
-    properties = await client.iter_properties()
-    if not properties:
-        details = await client.get_meter_details()
-        current = await client.get_current_consumption()
-        candidates.append(
-            MeterCandidate(
-                account_reference=None,
-                display_account_reference=None,
-                account_status=None,
-                address=None,
-                meter_reference=details.meter_reference,
-                meter_start_date=(
-                    details.start_date.isoformat() if details.start_date else None
-                ),
-                live=current.is_meter_bau,
-            )
-        )
-    for prop in properties:
-        details = await client.get_meter_details(
-            account_reference=prop.account_reference or None
-        )
-        live = False
-        if details.meter_reference:
-            current = await client.get_current_consumption(
-                meter_reference=details.meter_reference
-            )
-            live = current.is_meter_bau
-        candidates.append(
-            MeterCandidate(
-                account_reference=prop.account_reference or None,
-                display_account_reference=prop.display_account_reference or None,
-                account_status=prop.account_status,
-                address=prop.address.formatted() or None,
-                meter_reference=details.meter_reference,
-                meter_start_date=(
-                    details.start_date.isoformat() if details.start_date else None
-                ),
-                live=live,
-            )
+    """Sign in and list each property's meter. Returns the rotated cookies too."""
+    client = YorkshireWaterClient(
+        create_http_client(hass), cookies=cookies, email=email, password=password
+    )
+    await client.sign_in()
+    discovery = await client.discover_meters()
+    candidates = [_candidate(m) for m in discovery.meters]
+    if not any(c.meter_reference for c in candidates):
+        _LOGGER.warning(
+            "Yorkshire Water returned no smart meter for this login "
+            "(%d properties found). Requests made: %s",
+            len([m for m in discovery.meters if m.prop]),
+            "; ".join(f"{c.path} -> {c.status or c.error}" for c in discovery.calls) or "none",
         )
     return client.cookies, candidates
+
+
+def _error_key(err: YorkshireWaterError) -> str:
+    """Translate a library error into a config flow error key."""
+    if isinstance(err, InvalidCredentialsError):
+        return "invalid_auth"
+    if isinstance(err, CaptchaRequiredError):
+        return "captcha_required"
+    if isinstance(err, LoginPageChangedError):
+        return "login_page_changed"
+    if isinstance(err, SessionExpiredError):
+        return "cookies_expired"
+    if isinstance(err, RateLimitError):
+        return "rate_limited"
+    if isinstance(err, AuthError):
+        return "invalid_auth"
+    return "cannot_connect"
 
 
 async def _async_validate(
     hass: HomeAssistant, raw_cookies: str
 ) -> tuple[dict[str, str] | None, list[MeterCandidate], str | None]:
-    """Return (cookies, candidates, error_key)."""
+    """Return (cookies, candidates, error_key) for pasted cookies."""
     try:
         cookies = parse_cookies(raw_cookies)
     except ValueError:
         return None, [], "invalid_cookie_format"
-    try:
-        cookies, candidates = await async_discover_meters(hass, cookies)
-    except CookieSessionExpiredError:
-        return None, [], "cookies_expired"
-    except YorkshireWaterAuthError:
-        return None, [], "invalid_auth"
-    except YorkshireWaterError:
-        return None, [], "cannot_connect"
-    except Exception:
-        _LOGGER.exception("Unexpected error validating Yorkshire Water cookies")
-        return None, [], "unknown"
-    return cookies, candidates, None
+    return await _async_run(hass, cookies=cookies)
 
 
 async def _async_validate_password(
     hass: HomeAssistant, email: str, password: str
 ) -> tuple[dict[str, str] | None, list[MeterCandidate], str | None]:
-    """Sign in with a password, then look up meters. Returns (cookies, candidates, error)."""
+    """Sign in with a password. Returns (cookies, candidates, error_key)."""
+    return await _async_run(hass, email=email.strip(), password=password)
+
+
+async def _async_run(
+    hass: HomeAssistant,
+    *,
+    cookies: dict[str, str] | None = None,
+    email: str | None = None,
+    password: str | None = None,
+) -> tuple[dict[str, str] | None, list[MeterCandidate], str | None]:
     try:
-        cookies = await async_password_login(hass, email.strip(), password)
-    except PasswordLoginError as err:
-        return None, [], err.reason
+        rotated, candidates = await async_discover_meters(
+            hass, cookies=cookies, email=email, password=password
+        )
+    except YorkshireWaterError as err:
+        key = _error_key(err)
+        _LOGGER.warning("Yorkshire Water sign-in or lookup failed (%s): %r", key, err)
+        return None, [], key
     except Exception:
-        _LOGGER.exception("Unexpected error during Yorkshire Water login")
+        _LOGGER.exception("Unexpected error talking to Yorkshire Water")
         return None, [], "unknown"
-    try:
-        cookies, candidates = await async_discover_meters(hass, cookies)
-    except YorkshireWaterError:
-        return None, [], "cannot_connect"
-    except Exception:
-        _LOGGER.exception("Unexpected error looking up Yorkshire Water meters")
-        return None, [], "unknown"
-    return cookies, candidates, None
+    return rotated, candidates, None
 
 
 class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -221,9 +228,7 @@ class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         """Return the options flow."""
         return YorkshireWaterOptionsFlow()
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose how to sign in."""
         return self.async_show_menu(step_id="user", menu_options=["password", "cookies"])
 
@@ -257,9 +262,7 @@ class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         """Paste browser cookies (fallback if password login stops working)."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            cookies, candidates, error = await _async_validate(
-                self.hass, user_input[CONF_COOKIES]
-            )
+            cookies, candidates, error = await _async_validate(self.hass, user_input[CONF_COOKIES])
             if error:
                 errors["base"] = error
             else:
@@ -283,9 +286,7 @@ class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self._async_create(self._meters[0])
         return await self.async_step_meter()
 
-    async def async_step_meter(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_meter(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Pick a meter when the account has more than one property."""
         if user_input is not None:
             chosen = next(
@@ -332,9 +333,7 @@ class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
 
     # ------------------------------------------------- reauth and reconfigure
 
-    async def async_step_reauth(
-        self, entry_data: Mapping[str, Any]
-    ) -> ConfigFlowResult:
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Handle an expired session or rejected password."""
         return await self.async_step_reauth_confirm()
 
@@ -342,7 +341,9 @@ class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Ask for a fresh login."""
-        return await self._async_refresh_login("reauth_confirm", user_input, self._get_reauth_entry())
+        return await self._async_refresh_login(
+            "reauth_confirm", user_input, self._get_reauth_entry()
+        )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
@@ -397,9 +398,7 @@ class YorkshireWaterConfigFlow(ConfigFlow, domain=DOMAIN):
 class YorkshireWaterOptionsFlow(OptionsFlowWithReload):
     """Cost options."""
 
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
@@ -429,16 +428,18 @@ class YorkshireWaterOptionsFlow(OptionsFlowWithReload):
                         CONF_HOUSEHOLD_SIZE,
                         default=options.get(CONF_HOUSEHOLD_SIZE, DEFAULT_HOUSEHOLD_SIZE),
                     ): NumberSelector(
-                        NumberSelectorConfig(
-                            min=0, max=30, step=1, mode=NumberSelectorMode.BOX
-                        )
+                        NumberSelectorConfig(min=0, max=30, step=1, mode=NumberSelectorMode.BOX)
                     ),
                     vol.Required(
                         CONF_UNUSUAL_FACTOR,
                         default=options.get(CONF_UNUSUAL_FACTOR, DEFAULT_UNUSUAL_FACTOR),
                     ): NumberSelector(
                         NumberSelectorConfig(
-                            min=1.1, max=10, step=0.1, mode=NumberSelectorMode.BOX, unit_of_measurement="×"
+                            min=1.1,
+                            max=10,
+                            step=0.1,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="×",
                         )
                     ),
                     vol.Required(
@@ -446,7 +447,11 @@ class YorkshireWaterOptionsFlow(OptionsFlowWithReload):
                         default=options.get(CONF_UNUSUAL_MIN_EXCESS, DEFAULT_UNUSUAL_MIN_EXCESS),
                     ): NumberSelector(
                         NumberSelectorConfig(
-                            min=0, max=5000, step=10, mode=NumberSelectorMode.BOX, unit_of_measurement="L"
+                            min=0,
+                            max=5000,
+                            step=10,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="L",
                         )
                     ),
                 }

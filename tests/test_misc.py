@@ -56,7 +56,9 @@ async def test_reimport_rejects_unloaded_entry(hass: HomeAssistant) -> None:
     assert err.value.translation_key == "entry_not_loaded"
 
 
-async def test_remove_entry_clears_statistics_and_issues(hass: HomeAssistant, recorder_mock) -> None:
+async def test_remove_entry_clears_statistics_and_issues(
+    hass: HomeAssistant, recorder_mock
+) -> None:
     from homeassistant.helpers import issue_registry as ir
 
     from custom_components.yorkshire_water import async_remove_entry

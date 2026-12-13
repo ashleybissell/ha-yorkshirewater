@@ -111,6 +111,30 @@
       },
       "last_refresh": {
         "default": "mdi:update"
+      },
+      "balance_outstanding": {
+        "default": "mdi:cash-clock"
+      },
+      "last_payment_amount": {
+        "default": "mdi:cash-check"
+      },
+      "last_payment_date": {
+        "default": "mdi:calendar-check"
+      },
+      "next_payment_date": {
+        "default": "mdi:calendar-arrow-right"
+      },
+      "next_payment_amount": {
+        "default": "mdi:cash-fast"
+      },
+      "payment_plan_end_date": {
+        "default": "mdi:calendar-end"
+      },
+      "payment_method": {
+        "default": "mdi:credit-card-outline"
+      },
+      "account_start_date": {
+        "default": "mdi:calendar-start"
       }
     },
     "binary_sensor": {

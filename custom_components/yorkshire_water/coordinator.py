@@ -23,7 +23,6 @@ from datetime import date, datetime, timedelta
 from statistics import median
 from typing import TYPE_CHECKING
 
-import httpx
 from homeassistant.components.recorder.models import (
     StatisticData,
     StatisticMeanType,
@@ -43,24 +42,28 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 from homeassistant.util import slugify
 from homeassistant.util.unit_conversion import VolumeConverter
-from pyyorkshirewater import (
-    CookieSessionExpiredError,
+from yorkshirewater_client import (
+    APIError,
+    AuthError,
+    CannotConnectError,
+    CaptchaRequiredError,
     CurrentConsumption,
-    DailyConsumptionPoint,
-    YorkshireWaterAuthError,
+    DailyUsage,
+    InvalidCredentialsError,
+    PropertyDetail,
+    RateLimitError,
+    SessionExpiredError,
     YorkshireWaterClient,
     YorkshireWaterError,
-    YorkshireWaterRateLimitError,
 )
 
 from .const import (
+    CONF_ACCOUNT_REFERENCE,
     CONF_COOKIES,
-    CONF_EMAIL,
     CONF_HOUSEHOLD_SIZE,
     CONF_INCLUDE_SEWERAGE,
     CONF_METER_REFERENCE,
     CONF_METER_START_DATE,
-    CONF_PASSWORD,
     CONF_STANDING_CHARGE,
     CONF_UNUSUAL_FACTOR,
     CONF_UNUSUAL_MIN_EXCESS,
@@ -82,7 +85,6 @@ from .const import (
     UNUSUAL_BASELINE_DAYS,
     UNUSUAL_MIN_BASELINE_SAMPLES,
 )
-from .password_login import PasswordLoginError, async_password_login
 
 if TYPE_CHECKING:
     from . import YorkshireWaterConfigEntry
@@ -101,23 +103,19 @@ PERIOD_LAST_YEAR = "last_year"
 PERIOD_LAST_YEAR_TO_DATE = "last_year_to_date"
 
 
-def _is_valid(point: DailyConsumptionPoint) -> bool:
-    return (
-        point.point_date is not None
-        and not point.is_missing
-        and point.total_consumption_litres is not None
-    )
+def _is_valid(point: DailyUsage) -> bool:
+    return point.day is not None and not point.missing and point.litres is not None
 
 
-def _litres(point: DailyConsumptionPoint) -> float:
+def _litres(point: DailyUsage) -> float:
     """Litres for a day that has passed `_is_valid` (never None there)."""
-    return point.total_consumption_litres or 0.0
+    return point.litres or 0.0
 
 
-def _day_of(point: DailyConsumptionPoint) -> date:
+def _day_of(point: DailyUsage) -> date:
     """Date for a day that has passed `_is_valid` (never None there)."""
-    assert point.point_date is not None
-    return point.point_date
+    assert point.day is not None
+    return point.day
 
 
 def _month_start(d: date) -> date:
@@ -168,7 +166,7 @@ class DayAssessment:
 class YorkshireWaterData:
     """Snapshot handed to entities."""
 
-    latest_day: DailyConsumptionPoint | None = None
+    latest_day: DailyUsage | None = None
     latest_day_cost: float | None = None
     as_of: date | None = None
     periods: dict[str, PeriodTotal | None] = field(default_factory=dict)
@@ -178,6 +176,7 @@ class YorkshireWaterData:
     sewerage_rate: float | None = None
     water_rate: float | None = None
     current: CurrentConsumption | None = None
+    billing: PropertyDetail | None = None
     last_refresh: datetime | None = None
     # Per-person usage (None until a household size is set).
     per_person_latest: float | None = None
@@ -219,7 +218,6 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         hass: HomeAssistant,
         entry: YorkshireWaterConfigEntry,
         client: YorkshireWaterClient,
-        http: httpx.AsyncClient,
     ) -> None:
         """Initialise the coordinator."""
         super().__init__(
@@ -230,15 +228,15 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             update_interval=HEARTBEAT_INTERVAL,
         )
         self.client = client
-        self._http = http
         self.meter_reference: str = entry.data[CONF_METER_REFERENCE]
         slug = slugify(self.meter_reference)
         self.consumption_statistic_id = f"{DOMAIN}:{slug}_water_consumption"
         self.cost_statistic_id = f"{DOMAIN}:{slug}_water_cost"
         self._last_full_refresh: datetime | None = None
-        self._history: dict[date, DailyConsumptionPoint] = {}
+        self._history: dict[date, DailyUsage] = {}
         self._history_from: date | None = None
         self._failures = 0
+        self._billing: PropertyDetail | None = None
         self.session_ok = True
 
     # ------------------------------------------------------------------ options
@@ -254,9 +252,7 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
     @property
     def include_sewerage(self) -> bool:
         """Whether sewerage charges are included in cost figures."""
-        return bool(
-            self.config_entry.options.get(CONF_INCLUDE_SEWERAGE, DEFAULT_INCLUDE_SEWERAGE)
-        )
+        return bool(self.config_entry.options.get(CONF_INCLUDE_SEWERAGE, DEFAULT_INCLUDE_SEWERAGE))
 
     @property
     def household_size(self) -> int:
@@ -282,8 +278,12 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         except ValueError:
             return None
 
-    def volumetric_cost(self, point: DailyConsumptionPoint) -> float | None:
+    def volumetric_cost(self, point: DailyUsage) -> float | None:
         """Per-litre charges for one day under the configured rules."""
+        if point.unpriced:
+            # Yorkshire Water reports 0.00 until it has priced a day; recording
+            # that would understate cost, so the day is left out until priced.
+            return None
         clean = point.clean_water_cost
         sewer = point.sewerage_cost
         if clean is None and sewer is None:
@@ -292,7 +292,7 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             return point.total_cost
         return (clean or 0.0) + ((sewer or 0.0) if self.include_sewerage else 0.0)
 
-    def day_cost(self, point: DailyConsumptionPoint) -> float | None:
+    def day_cost(self, point: DailyUsage) -> float | None:
         """Total cost of one day, including the standing charge."""
         volumetric = self.volumetric_cost(point)
         return None if volumetric is None else volumetric + self.standing_charge
@@ -301,29 +301,22 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
 
     async def _async_update_data(self) -> YorkshireWaterData:
         try:
-            try:
-                data = await self._async_update_once()
-            except CookieSessionExpiredError as err:
-                if not await self._async_relogin(err):
-                    raise
-                data = await self._async_update_once()
-        except CookieSessionExpiredError as err:
+            data = await self._async_update_once()
+        except RateLimitError as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="rate_limited",
+                translation_placeholders={"seconds": str(round(err.retry_after or 0))},
+            ) from err
+        except (SessionExpiredError, InvalidCredentialsError, CaptchaRequiredError) as err:
+            # Cookies are no good and a password sign-in is not possible (none
+            # stored, rejected, or blocked by a CAPTCHA): the user must act.
             self.session_ok = False
             self._async_raise_issue("session_expired", ir.IssueSeverity.ERROR)
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="session_expired"
             ) from err
-        except ConfigEntryAuthFailed:
-            self.session_ok = False
-            self._async_raise_issue("session_expired", ir.IssueSeverity.ERROR)
-            raise
-        except YorkshireWaterRateLimitError as err:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="rate_limited",
-                retry_after=err.retry_after,
-            ) from err
-        except YorkshireWaterAuthError as err:
+        except (AuthError, CannotConnectError) as err:
             self._async_session_failed()
             raise UpdateFailed(
                 translation_domain=DOMAIN,
@@ -354,40 +347,8 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             data = await self._async_full_refresh()
             self._last_full_refresh = dt_util.utcnow()
             return data
-        await self.client.refresh_token()
+        await self.client.keepalive()
         return self.data
-
-    async def _async_relogin(self, original: Exception) -> bool:
-        """Sign in again with the stored email and password.
-
-        Returns False if no password is stored (the user has to paste new
-        cookies). Raises ConfigEntryAuthFailed if the password is rejected and
-        UpdateFailed on a network problem, so a blip never forces re-auth.
-        """
-        email = self.config_entry.data.get(CONF_EMAIL)
-        password = self.config_entry.data.get(CONF_PASSWORD)
-        if not email or not password:
-            return False
-        _LOGGER.info("Yorkshire Water session expired, signing in again")
-        try:
-            cookies = await async_password_login(self.hass, email, password)
-        except PasswordLoginError as err:
-            if err.reason == "cannot_connect":
-                raise UpdateFailed(
-                    translation_domain=DOMAIN,
-                    translation_key="login_unreachable",
-                    translation_placeholders={"error": str(err)},
-                ) from original
-            raise ConfigEntryAuthFailed(
-                translation_domain=DOMAIN,
-                translation_key="login_rejected",
-                translation_placeholders={"reason": err.reason},
-            ) from original
-        client = YorkshireWaterClient(cookies=cookies, http_client=self._http)
-        await client.login()
-        self.client = client
-        self._last_full_refresh = None
-        return True
 
     async def async_refresh_now(self) -> None:
         """Pull everything again straight away (the Refresh button)."""
@@ -414,21 +375,21 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         try:
             days = await self._async_fetch_days(start, today, earliest)
             self._merge_history(days, start, today)
-            current = await self.client.get_current_consumption(
-                meter_reference=self.meter_reference
-            )
+            current = await self.client.get_current_consumption(self.meter_reference)
             total_m3, total_cost = await self._async_import_statistics(days)
-        except CookieSessionExpiredError as err:
+        except SessionExpiredError as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="reimport_session_expired"
             ) from err
-        except YorkshireWaterError as err:
+        except (RateLimitError, YorkshireWaterError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="reimport_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        self.async_set_updated_data(self._build_data(current, total_m3, total_cost, today))
+        data = self._build_data(current, total_m3, total_cost, today)
+        data.billing = self._billing
+        self.async_set_updated_data(data)
 
     def _async_session_failed(self) -> None:
         """Warn before the ~30 minute session window closes."""
@@ -491,39 +452,44 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         days = await self._async_fetch_days(fetch_start, today, earliest)
         self._merge_history(days, fetch_start, today)
 
-        current = await self.client.get_current_consumption(
-            meter_reference=self.meter_reference
-        )
+        current = await self.client.get_current_consumption(self.meter_reference)
+        billing = await self._async_fetch_billing()
         total_m3, total_cost = await self._async_import_statistics(days)
-        return self._build_data(current, total_m3, total_cost, today)
+        data = self._build_data(current, total_m3, total_cost, today)
+        data.billing = billing
+        return data
 
-    async def _async_fetch_days(
-        self, start: date, end: date, move_in: date
-    ) -> list[DailyConsumptionPoint]:
-        points: dict[date, DailyConsumptionPoint] = {}
+    async def _async_fetch_billing(self) -> PropertyDetail | None:
+        """Billing detail is a bonus: if it fails, keep the last good copy."""
+        reference = self.config_entry.data.get(CONF_ACCOUNT_REFERENCE)
+        if not reference:
+            return self._billing
+        try:
+            self._billing = await self.client.get_property_detail(reference)
+        except (APIError, CannotConnectError) as err:
+            _LOGGER.debug("Could not fetch billing details: %r", err)
+        return self._billing
+
+    async def _async_fetch_days(self, start: date, end: date, move_in: date) -> list[DailyUsage]:
+        points: dict[date, DailyUsage] = {}
         chunk_start = start
         while chunk_start <= end:
             chunk_end = min(chunk_start + timedelta(days=FETCH_CHUNK_DAYS - 1), end)
-            for point in await self.client.get_daily_consumption(
-                start_date=chunk_start.isoformat(),
-                end_date=chunk_end.isoformat(),
-                move_in_date=move_in.isoformat(),
-                meter_reference=self.meter_reference,
+            for point in await self.client.get_daily_usage(
+                self.meter_reference, chunk_start, chunk_end, move_in=move_in
             ):
-                if point.point_date is not None:
-                    points[point.point_date] = point
+                if point.day is not None:
+                    points[point.day] = point
             chunk_start = chunk_end + timedelta(days=1)
         return [points[d] for d in sorted(points)]
 
-    def _merge_history(
-        self, days: list[DailyConsumptionPoint], start: date, end: date
-    ) -> None:
+    def _merge_history(self, days: list[DailyUsage], start: date, end: date) -> None:
         """Replace the fetched range in the in-memory history."""
         for d in [d for d in self._history if start <= d <= end]:
             del self._history[d]
         for point in days:
-            assert point.point_date is not None
-            self._history[point.point_date] = point
+            assert point.day is not None
+            self._history[point.day] = point
         if self._history_from is None or start < self._history_from:
             self._history_from = start
         # Keep from 1 January last year onwards.
@@ -573,7 +539,7 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         return 0.0
 
     async def _async_import_statistics(
-        self, days: list[DailyConsumptionPoint]
+        self, days: list[DailyUsage]
     ) -> tuple[float | None, float | None]:
         valid = [p for p in days if _is_valid(p)]
         if not valid:
@@ -582,14 +548,14 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
                 await self._async_last_sum(self.cost_statistic_id),
             )
 
-        first_start = dt_util.start_of_local_day(valid[0].point_date)
+        first_start = dt_util.start_of_local_day(valid[0].day)
         volume_sum = await self._async_sum_before(self.consumption_statistic_id, first_start)
         cost_sum = await self._async_sum_before(self.cost_statistic_id, first_start)
 
         volume_stats: list[StatisticData] = []
         cost_stats: list[StatisticData] = []
         for point in valid:
-            start = dt_util.start_of_local_day(point.point_date)
+            start = dt_util.start_of_local_day(point.day)
             volume_sum += _litres(point) / 1000
             volume_stats.append(StatisticData(start=start, state=volume_sum, sum=volume_sum))
             if (cost := self.day_cost(point)) is not None:
@@ -628,27 +594,19 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             "Imported %s days of statistics for meter %s (%s to %s)",
             len(volume_stats),
             self.meter_reference,
-            valid[0].point_date,
-            valid[-1].point_date,
+            valid[0].day,
+            valid[-1].day,
         )
         return volume_sum, (cost_sum if cost_stats else None)
 
     # ---------------------------------------------------------------- summary
 
-    def _valid_between(self, start: date, end: date) -> list[DailyConsumptionPoint]:
-        return [
-            p
-            for d, p in sorted(self._history.items())
-            if start <= d <= end and _is_valid(p)
-        ]
+    def _valid_between(self, start: date, end: date) -> list[DailyUsage]:
+        return [p for d, p in sorted(self._history.items()) if start <= d <= end and _is_valid(p)]
 
-    def _period(
-        self, start: date, end: date, *, require_full_history: bool
-    ) -> PeriodTotal | None:
+    def _period(self, start: date, end: date, *, require_full_history: bool) -> PeriodTotal | None:
         """Totals for [start, end]. None if history doesn't cover the range."""
-        if require_full_history and (
-            self._history_from is None or start < self._history_from
-        ):
+        if require_full_history and (self._history_from is None or start < self._history_from):
             return None
         points = self._valid_between(start, end)
         volumetric = sum(c for p in points if (c := self.volumetric_cost(p)) is not None)
@@ -662,28 +620,29 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             days_with_data=len(points),
         )
 
-    def _assess(self, point: DailyConsumptionPoint) -> DayAssessment:
+    def _assess(self, point: DailyUsage) -> DayAssessment:
         """Compare one day to the median of the preceding baseline window."""
-        day = point.point_date
+        day = point.day
         assert day is not None
-        litres = point.total_consumption_litres or 0.0
+        litres = point.litres or 0.0
         baseline = [
             _litres(p)
-            for p in self._valid_between(day - timedelta(days=UNUSUAL_BASELINE_DAYS), day - timedelta(days=1))
+            for p in self._valid_between(
+                day - timedelta(days=UNUSUAL_BASELINE_DAYS), day - timedelta(days=1)
+            )
         ]
         if len(baseline) < UNUSUAL_MIN_BASELINE_SAMPLES:
             return DayAssessment(day, litres, None, None, None)
         typical = float(median(baseline))
         ratio = round(litres / typical, 2) if typical > 0 else None
         unusual = (
-            litres >= typical * self.unusual_factor
-            and litres - typical >= self.unusual_min_excess
+            litres >= typical * self.unusual_factor and litres - typical >= self.unusual_min_excess
         )
         return DayAssessment(day, litres, round(typical, 1), ratio, unusual)
 
     def _build_data(
         self,
-        current: CurrentConsumption,
+        current: CurrentConsumption | None,
         total_m3: float | None,
         total_cost: float | None,
         today: date,
@@ -699,7 +658,7 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             return data
 
         latest = valid[-1]
-        as_of = latest.point_date
+        as_of = latest.day
         assert as_of is not None
         data.latest_day = latest
         data.latest_day_cost = self.day_cost(latest)
@@ -715,7 +674,9 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         periods: dict[str, PeriodTotal | None] = {
             PERIOD_MONTH: self._period(month_start, as_of, require_full_history=False)
             if as_of >= month_start
-            else self._period(month_start, month_start - timedelta(days=1), require_full_history=False),
+            else self._period(
+                month_start, month_start - timedelta(days=1), require_full_history=False
+            ),
             PERIOD_YEAR: self._period(year_start, as_of, require_full_history=False),
             PERIOD_LAST_MONTH: self._period(
                 prev_month_start, month_start - timedelta(days=1), require_full_history=True
@@ -741,7 +702,11 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         data.periods = periods
 
         # ---- effective volumetric rates (GBP/m³) over the last 30 days.
-        window = self._valid_between(as_of - timedelta(days=RATE_WINDOW_DAYS - 1), as_of)
+        window = [
+            p
+            for p in self._valid_between(as_of - timedelta(days=RATE_WINDOW_DAYS - 1), as_of)
+            if not p.unpriced
+        ]
         m3 = sum(_litres(p) for p in window) / 1000
         if m3 > 0:
             clean = sum(p.clean_water_cost or 0.0 for p in window)
@@ -750,24 +715,19 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
                 data.clean_water_rate = round(clean / m3, 4)
                 data.sewerage_rate = round(sewer / m3, 4)
                 data.water_rate = round(
-                    data.clean_water_rate
-                    + (data.sewerage_rate if self.include_sewerage else 0.0),
+                    data.clean_water_rate + (data.sewerage_rate if self.include_sewerage else 0.0),
                     4,
                 )
 
         # ---- litres per person per day.
         if (people := self.household_size) > 0:
-            data.per_person_latest = round(
-                (latest.total_consumption_litres or 0.0) / people, 1
-            )
+            data.per_person_latest = round((latest.litres or 0.0) / people, 1)
             avg_days = self._valid_between(
                 as_of - timedelta(days=PER_PERSON_WINDOW_DAYS - 1), as_of
             )
             if avg_days:
                 data.per_person_average = round(
-                    sum(p.total_consumption_litres or 0.0 for p in avg_days)
-                    / len(avg_days)
-                    / people,
+                    sum(p.litres or 0.0 for p in avg_days) / len(avg_days) / people,
                     1,
                 )
 
@@ -775,12 +735,12 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
         flag_start = as_of - timedelta(days=FLAG_HISTORY_DAYS - 1)
         if self._history_from and flag_start < self._history_from:
             flag_start = self._history_from
-        valid_dates = {p.point_date for p in valid}
+        valid_dates = {p.day for p in valid}
         span = [flag_start + timedelta(days=i) for i in range((as_of - flag_start).days + 1)]
         data.missing_dates = [d for d in span if d not in valid_dates]
         recent = self._valid_between(flag_start, as_of)
-        data.estimated_dates = [_day_of(p) for p in recent if p.is_estimated]
-        data.leak_dates = [_day_of(p) for p in recent if p.continuous_flow_alarm]
+        data.estimated_dates = [_day_of(p) for p in recent if p.estimated]
+        data.leak_dates = [_day_of(p) for p in recent if p.leak_alarm]
 
         month_from = month_start
         if self._history_from and month_from < self._history_from:
@@ -789,8 +749,8 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
             month_points = self._valid_between(month_from, as_of)
             month_span = (as_of - month_from).days + 1
             data.month_missing_days = month_span - len(month_points)
-            data.month_estimated_days = sum(1 for p in month_points if p.is_estimated)
-            data.month_leak_days = sum(1 for p in month_points if p.continuous_flow_alarm)
+            data.month_estimated_days = sum(1 for p in month_points if p.estimated)
+            data.month_leak_days = sum(1 for p in month_points if p.leak_alarm)
         else:
             data.month_missing_days = 0
             data.month_estimated_days = 0
@@ -798,7 +758,5 @@ class YorkshireWaterCoordinator(DataUpdateCoordinator[YorkshireWaterData]):
 
         # ---- unusual usage.
         data.latest_assessment = self._assess(latest)
-        data.unusual_dates = [
-            a.day for p in recent if (a := self._assess(p)).unusual
-        ]
+        data.unusual_dates = [a.day for p in recent if (a := self._assess(p)).unusual]
         return data

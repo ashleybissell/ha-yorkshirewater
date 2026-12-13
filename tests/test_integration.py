@@ -19,11 +19,14 @@ from pytest_homeassistant_custom_component.common import (
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
-from pyyorkshirewater import (
-    CookieSessionExpiredError,
+from yorkshirewater_client import (
+    AuthError,
     CurrentConsumption,
-    DailyConsumptionPoint,
-    YearlyConsumption,
+    DailyUsage,
+    InvalidCredentialsError,
+    PropertyDetail,
+    RateLimitError,
+    SessionExpiredError,
 )
 
 from custom_components.yorkshire_water.config_flow import MeterCandidate
@@ -41,9 +44,9 @@ CONS_ID = f"{DOMAIN}:yw123456_water_consumption"
 COST_ID = f"{DOMAIN}:yw123456_water_cost"
 
 
-def _day(d: date, litres: float, missing: bool = False) -> DailyConsumptionPoint:
+def _day(d: date, litres: float, missing: bool = False) -> DailyUsage:
     m3 = litres / 1000
-    return DailyConsumptionPoint.from_api(
+    return DailyUsage.from_api(
         {
             "date": d.isoformat(),
             "totalConsumptionLitres": litres,
@@ -53,6 +56,27 @@ def _day(d: date, litres: float, missing: bool = False) -> DailyConsumptionPoint
             "isMissingConsumption": missing,
         }
     )
+
+
+BILLING = {
+    "balanceOutstanding": -12.5,
+    "lastPaymentValue": -30.0,
+    "lastPaymentDate": "2026-11-20T00:00:00",
+    "paymentMethod": "Direct Debit",
+    "paymentFrequency": "Monthly",
+    "isDirectDebit": True,
+    "isBillingPaperless": True,
+    "accountStartDate": "2025-09-01T00:00:00",
+    "livePaymentPlan": {
+        "paymentPlanEndDate": "2027-03-31T00:00:00",
+        "paymentFrequency": "Monthly",
+        "numberOfInstalments": 3,
+        "lineItems": [
+            {"paymentDate": "2026-11-20T00:00:00", "paymentAmount": 30.0, "paymentStatus": "Yes"},
+            {"paymentDate": "2026-12-20T00:00:00", "paymentAmount": 31.0, "paymentStatus": ""},
+        ],
+    },
+}
 
 
 def _entry_data() -> dict:
@@ -70,40 +94,32 @@ def _entry_data() -> dict:
 def _mock_client(days_by_call):
     client = MagicMock()
     client.cookies = {"idsrv": "rotated", "idsrv.session": "b"}
-    client.refresh_token = AsyncMock()
+    client.calls = []
+    client.rate_limit = None
+    client.keepalive = AsyncMock()
+    client.get_property_detail = AsyncMock(return_value=PropertyDetail.from_api(BILLING))
     client.get_current_consumption = AsyncMock(
         return_value=CurrentConsumption.from_api(
             {
                 "isMeterBau": True,
                 "currentContinuousFlowAlarmState": True,
-                "currentContinuousFlowAlarmDetails": [
-                    {"continuousFlowLperH": 6.5, "continuousFlowStandardTariffCostPerDay": 0.78}
-                ],
+                "currentContinuousFlowAlarmDetails": {
+                    "alarmStartDate": "2026-12-04T10:00:00",
+                    "continuousFlowLperH": 6.5,
+                    "continuousFlowStandardTariffCostPerDay": 0.78,
+                },
                 "latestDataDate": "12/4/2026",
-            }
-        )
-    )
-    client.get_yearly_consumption = AsyncMock(
-        return_value=YearlyConsumption.from_api(
-            {
-                "year": 2026,
-                "totalConsumption": 9000,
-                "totalStandardTariffCleanWaterCost": 18.0,
-                "totalStandardTariffSewerageCost": 27.0,
-                "totalCost": 45.0,
             }
         )
     )
     state = {"i": 0}
 
-    async def _daily(**kwargs):
+    async def _daily(meter, start, end, *, move_in):
         days = days_by_call[min(state["i"], len(days_by_call) - 1)]
         state["i"] += 1
-        start = date.fromisoformat(kwargs["start_date"])
-        end = date.fromisoformat(kwargs["end_date"])
-        return [d for d in days if start <= d.point_date <= end]
+        return [d for d in days if start <= d.day <= end]
 
-    client.get_daily_consumption = AsyncMock(side_effect=_daily)
+    client.get_daily_usage = AsyncMock(side_effect=_daily)
     return client
 
 
@@ -158,16 +174,21 @@ async def test_config_flow(hass: HomeAssistant, recorder_mock) -> None:
     )
     assert result["type"] is FlowResultType.FORM
 
-    with patch(
-        "custom_components.yorkshire_water.config_flow.async_discover_meters",
-        return_value=(
-            {"idsrv": "a"},
-            [
-                MeterCandidate("r", "1234567890123456", "Live", "addr", METER, "2026-11-01", True),
-                MeterCandidate("r2", "999", "Live", "other", None, None, False),
-            ],
+    with (
+        patch(
+            "custom_components.yorkshire_water.config_flow.async_discover_meters",
+            return_value=(
+                {"idsrv": "a"},
+                [
+                    MeterCandidate(
+                        "r", "1234567890123456", "Live", "addr", METER, "2026-11-01", True
+                    ),
+                    MeterCandidate("r2", "999", "Live", "other", None, None, False),
+                ],
+            ),
         ),
-    ), patch("custom_components.yorkshire_water.async_setup_entry", return_value=True):
+        patch("custom_components.yorkshire_water.async_setup_entry", return_value=True),
+    ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_COOKIES: "idsrv=a"}
         )
@@ -225,9 +246,7 @@ async def test_setup_imports_statistics_and_sensors(
     )
     entry.add_to_hass(hass)
     _pre_enable(hass, entry, ALL_OPTIONAL)
-    with patch(
-        "custom_components.yorkshire_water.YorkshireWaterClient", return_value=client
-    ):
+    with patch("custom_components.yorkshire_water.YorkshireWaterClient", return_value=client):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
@@ -267,14 +286,14 @@ async def test_setup_imports_statistics_and_sensors(
     freezer.tick(timedelta(minutes=11))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
-    assert client.refresh_token.await_count == 1
-    assert client.get_daily_consumption.await_count == 1
+    assert client.keepalive.await_count == 1
+    assert client.get_daily_usage.await_count == 1
 
     # After three hours a full refresh re-imports the rolling window.
     freezer.tick(timedelta(hours=3))
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
-    assert client.get_daily_consumption.await_count == 2
+    assert client.get_daily_usage.await_count == 2
 
     rows = await _stats(hass, CONS_ID)
     by_day = {dt_util.as_local(dt_util.utc_from_timestamp(r["start"])).date(): r for r in rows}
@@ -288,12 +307,10 @@ async def test_setup_imports_statistics_and_sensors(
 
 async def test_expired_cookies_start_reauth(hass: HomeAssistant, recorder_mock) -> None:
     client = _mock_client([[]])
-    client.get_daily_consumption = AsyncMock(side_effect=CookieSessionExpiredError("expired"))
+    client.get_daily_usage = AsyncMock(side_effect=SessionExpiredError("expired"))
     entry = MockConfigEntry(domain=DOMAIN, unique_id=METER, data=_entry_data())
     entry.add_to_hass(hass)
-    with patch(
-        "custom_components.yorkshire_water.YorkshireWaterClient", return_value=client
-    ):
+    with patch("custom_components.yorkshire_water.YorkshireWaterClient", return_value=client):
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_ERROR
@@ -310,10 +327,13 @@ async def test_reauth_and_options(hass: HomeAssistant) -> None:
         {"idsrv": "fresh"},
         [MeterCandidate("opaque", "1234567890123456", "Live", "addr", METER, "2026-11-01", True)],
     )
-    with patch(
-        "custom_components.yorkshire_water.config_flow.async_discover_meters",
-        return_value=discovered,
-    ), patch("custom_components.yorkshire_water.async_setup_entry", return_value=True):
+    with (
+        patch(
+            "custom_components.yorkshire_water.config_flow.async_discover_meters",
+            return_value=discovered,
+        ),
+        patch("custom_components.yorkshire_water.async_setup_entry", return_value=True),
+    ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {CONF_COOKIES: "idsrv=fresh"}
         )
@@ -353,7 +373,9 @@ async def _setup(hass, client, options=None, start="2026-11-01", enable=None):
     return entry
 
 
-async def test_comparisons_flags_and_unusual(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+async def test_comparisons_flags_and_unusual(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
     await hass.config.async_set_time_zone("Europe/London")
     freezer.move_to("2026-12-05 12:00:00+00:00")
     days = []
@@ -365,8 +387,8 @@ async def test_comparisons_flags_and_unusual(hass: HomeAssistant, freezer: Froze
             days.append(_day(d, 900.0))  # unusual
         else:
             p = _day(d, 100.0)
-            p.is_estimated = d == date(2026, 12, 3)
-            p.continuous_flow_alarm = d == date(2026, 12, 4)
+            p.estimated = d == date(2026, 12, 3)
+            p.leak_alarm = d == date(2026, 12, 4)
             days.append(p)
         d += timedelta(days=1)
     entry = await _setup(
@@ -388,7 +410,9 @@ async def test_comparisons_flags_and_unusual(hass: HomeAssistant, freezer: Froze
     assert float(st("consumption_vs_last_month").state) == pytest.approx(140.0)
     assert float(st("consumption_last_month").state) == 3000
     assert float(st("consumption_last_year").state) == 36500  # 365 x 100 L
-    assert float(st("consumption_last_year_to_date").state) == 33900  # 1 Jan to 5 Dec 2025: 339 days
+    assert (
+        float(st("consumption_last_year_to_date").state) == 33900
+    )  # 1 Jan to 5 Dec 2025: 339 days
     assert float(st("standing_charge").state) == 0.5
     assert st("estimated_days_this_month").state == "1"
     assert st("missing_days_this_month").state == "1"
@@ -399,9 +423,10 @@ async def test_comparisons_flags_and_unusual(hass: HomeAssistant, freezer: Froze
     assert hass.states.get("binary_sensor.yorkshire_water_meter_session").state == "on"
 
 
-async def test_session_issue_raised_and_cleared(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+async def test_session_issue_raised_and_cleared(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
     from homeassistant.helpers import issue_registry as ir
-    from pyyorkshirewater import YorkshireWaterAuthError
 
     days = [_day(date(2026, 12, 1) + timedelta(days=i), 100.0) for i in range(5)]
     client = _mock_client([days])
@@ -409,7 +434,7 @@ async def test_session_issue_raised_and_cleared(hass: HomeAssistant, freezer: Fr
     reg = ir.async_get(hass)
     issue_id = f"session_at_risk_{entry.entry_id}"
 
-    client.refresh_token = AsyncMock(side_effect=YorkshireWaterAuthError("boom"))
+    client.keepalive = AsyncMock(side_effect=AuthError("boom"))
     for _ in range(2):
         freezer.tick(timedelta(minutes=10, seconds=1))
         async_fire_time_changed(hass)
@@ -417,7 +442,7 @@ async def test_session_issue_raised_and_cleared(hass: HomeAssistant, freezer: Fr
     assert reg.async_get_issue(DOMAIN, issue_id) is not None
     assert hass.states.get("binary_sensor.yorkshire_water_meter_session").state == "off"
 
-    client.refresh_token = AsyncMock()
+    client.keepalive = AsyncMock()
     freezer.tick(timedelta(minutes=10, seconds=1))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
@@ -429,7 +454,7 @@ async def test_expired_raises_issue(hass: HomeAssistant) -> None:
     from homeassistant.helpers import issue_registry as ir
 
     client = _mock_client([[]])
-    client.get_daily_consumption = AsyncMock(side_effect=CookieSessionExpiredError("expired"))
+    client.get_daily_usage = AsyncMock(side_effect=SessionExpiredError("expired"))
     entry = await _setup(hass, client)
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"session_expired_{entry.entry_id}")
 
@@ -443,10 +468,19 @@ async def test_diagnostics_redacts(hass: HomeAssistant) -> None:
     days = [_day(date(2026, 12, 1) + timedelta(days=i), 100.0) for i in range(5)]
     client = _mock_client([days])
     client.get_property_detail = AsyncMock(
-        return_value={"accountReference": "SECRET", "paymentMethod": "DD", "balance": 12.5, "address": {"postcode": "LS1"}}
+        return_value=PropertyDetail.from_api(
+            {
+                "accountReference": "SECRET",
+                "paymentMethod": "DD",
+                "balanceOutstanding": 12.5,
+                "address": {"postcode": "LS1"},
+            }
+        )
     )
-    client.get_meter_details = AsyncMock(return_value=MagicMock(raw={"meterReference": METER, "startDate": "2026-11-01"}))
-    client.get_your_usage = AsyncMock(return_value=[])
+    client.get_monthly_usage = AsyncMock(return_value=[])
+    client.get_meter_details = AsyncMock(
+        return_value=MagicMock(raw={"meterReference": METER, "startDate": "2026-11-01"})
+    )
     client.get_customer = AsyncMock(return_value=MagicMock(raw={"forename": "A", "email": "a@b.c"}))
     entry = await _setup(hass, client)
     out = await async_get_config_entry_diagnostics(hass, entry)
@@ -454,7 +488,7 @@ async def test_diagnostics_redacts(hass: HomeAssistant) -> None:
     for secret in ("SECRET", "LS1", METER, "a@b.c", "rotated"):
         assert secret not in text
     assert out["raw"]["property_detail"]["paymentMethod"] == "DD"
-    assert out["raw"]["property_detail"]["balance"] == 12.5
+    assert out["raw"]["property_detail"]["balanceOutstanding"] == 12.5
     assert redact({"cookies": {"idsrv": "x"}})["cookies"] == "**REDACTED**"
 
 
@@ -464,73 +498,18 @@ async def test_reconfigure(hass: HomeAssistant) -> None:
     result = await entry.start_reconfigure_flow(hass)
     assert result["step_id"] == "reconfigure"
     found = ({"idsrv": "new"}, [MeterCandidate("o", "1", "Live", "a", METER, "2026-11-01", True)])
-    with patch("custom_components.yorkshire_water.config_flow.async_discover_meters", return_value=found), patch(
-        "custom_components.yorkshire_water.async_setup_entry", return_value=True
+    with (
+        patch(
+            "custom_components.yorkshire_water.config_flow.async_discover_meters",
+            return_value=found,
+        ),
+        patch("custom_components.yorkshire_water.async_setup_entry", return_value=True),
     ):
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_COOKIES: "idsrv=new"})
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_COOKIES: "idsrv=new"}
+        )
     assert result["reason"] == "reauth_successful" or result["reason"] == "reconfigure_successful"
     assert entry.data[CONF_COOKIES] == {"idsrv": "new"}
-
-
-HTML_FORM = (
-    '<form><input name="Email"><input type="hidden" '
-    'name="__RequestVerificationToken" value="tok123" /></form>'
-)
-
-
-def test_extract_csrf_token() -> None:
-    from custom_components.yorkshire_water.password_login import extract_csrf_token
-
-    assert extract_csrf_token(HTML_FORM) == "tok123"
-    assert extract_csrf_token(
-        "<input value='abc' name='__RequestVerificationToken'>"
-    ) == "abc"
-    assert extract_csrf_token("<html></html>") is None
-
-
-async def test_password_login_http(hass: HomeAssistant) -> None:
-    import httpx
-    import respx
-
-    from custom_components.yorkshire_water.password_login import (
-        LOGIN_PAGE,
-        PasswordLoginError,
-        async_password_login,
-    )
-
-    with respx.mock:
-        respx.get(LOGIN_PAGE).respond(200, text=HTML_FORM)
-        route = respx.post(LOGIN_PAGE).respond(
-            302,
-            headers={
-                "Location": "https://my.yorkshirewater.com/account",
-                "Set-Cookie": "idsrv=abc; Domain=login.yorkshirewater.com; Path=/; Secure; HttpOnly",
-            },
-        )
-        cookies = await async_password_login(hass, "me@example.com", "pw")
-        assert cookies == {"idsrv": "abc"}
-        body = route.calls[0].request.content.decode()
-        for part in ("Email=me%40example.com", "Password=pw", "__RequestVerificationToken=tok123", "g-recaptcha-response="):
-            assert part in body
-
-    with respx.mock:
-        respx.get(LOGIN_PAGE).respond(200, text=HTML_FORM)
-        respx.post(LOGIN_PAGE).respond(200, text="bad password")
-        with pytest.raises(PasswordLoginError) as err:
-            await async_password_login(hass, "me@example.com", "wrong")
-        assert err.value.reason == "invalid_auth"
-
-    with respx.mock:
-        respx.get(LOGIN_PAGE).respond(200, text="<html>changed</html>")
-        with pytest.raises(PasswordLoginError) as err:
-            await async_password_login(hass, "a", "b")
-        assert err.value.reason == "login_page_changed"
-
-    with respx.mock:
-        respx.get(LOGIN_PAGE).mock(side_effect=httpx.ConnectError("down"))
-        with pytest.raises(PasswordLoginError) as err:
-            await async_password_login(hass, "a", "b")
-        assert err.value.reason == "cannot_connect"
 
 
 async def test_password_config_flow(hass: HomeAssistant) -> None:
@@ -538,13 +517,16 @@ async def test_password_config_flow(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "password"}
     )
-    with patch(
-        "custom_components.yorkshire_water.config_flow.async_password_login",
-        return_value={"idsrv": "a"},
-    ), patch(
-        "custom_components.yorkshire_water.config_flow.async_discover_meters",
-        return_value=({"idsrv": "a"}, [MeterCandidate("r", "1234", "Live", "addr", METER, "2026-11-01", True)]),
-    ), patch("custom_components.yorkshire_water.async_setup_entry", return_value=True):
+    with (
+        patch(
+            "custom_components.yorkshire_water.config_flow.async_discover_meters",
+            return_value=(
+                {"idsrv": "a"},
+                [MeterCandidate("r", "1234", "Live", "addr", METER, "2026-11-01", True)],
+            ),
+        ),
+        patch("custom_components.yorkshire_water.async_setup_entry", return_value=True),
+    ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"email": "me@example.com", "password": "pw"}
         )
@@ -554,79 +536,13 @@ async def test_password_config_flow(hass: HomeAssistant) -> None:
     assert result["data"][CONF_COOKIES] == {"idsrv": "a"}
 
 
-async def test_automatic_relogin(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
-    """An expired session is renewed with the saved password, no user action."""
-    from homeassistant.helpers import issue_registry as ir
-
-    days = [_day(date(2026, 12, 1) + timedelta(days=i), 100.0) for i in range(5)]
-    client = _mock_client([days])
-    client.login = AsyncMock()
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        unique_id=METER,
-        data={**_entry_data(), "email": "me@example.com", "password": "pw"},
-    )
-    entry.add_to_hass(hass)
-    new_client = _mock_client([days])
-    new_client.login = AsyncMock()
-    new_client.cookies = {"idsrv": "relogged"}
-    client.refresh_token = AsyncMock()
-    with patch(
-        "custom_components.yorkshire_water.YorkshireWaterClient", side_effect=[client, new_client]
-    ), patch(
-        "custom_components.yorkshire_water.coordinator.YorkshireWaterClient", return_value=new_client
-    ), patch(
-        "custom_components.yorkshire_water.coordinator.async_password_login",
-        return_value={"idsrv": "relogged"},
-    ) as login:
-        await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        assert entry.state is ConfigEntryState.LOADED
-
-        client.refresh_token = AsyncMock(side_effect=CookieSessionExpiredError("expired"))
-        freezer.tick(timedelta(minutes=10, seconds=1))
-        async_fire_time_changed(hass)
-        await hass.async_block_till_done()
-        # The expired heartbeat triggered one automatic sign-in with the saved
-        # password, and the coordinator carried on with the new client.
-        assert login.await_count == 1
-        assert entry.runtime_data.client is new_client
-        assert entry.runtime_data.session_ok
-        assert entry.state is ConfigEntryState.LOADED
-    assert not ir.async_get(hass).issues
-
-
-async def test_rejected_password_needs_user(hass: HomeAssistant) -> None:
-    from homeassistant.helpers import issue_registry as ir
-
-    from custom_components.yorkshire_water.password_login import PasswordLoginError
-
-    client = _mock_client([[]])
-    client.get_daily_consumption = AsyncMock(side_effect=CookieSessionExpiredError("expired"))
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        unique_id=METER,
-        data={**_entry_data(), "email": "me@example.com", "password": "changed"},
-    )
-    entry.add_to_hass(hass)
-    with patch("custom_components.yorkshire_water.YorkshireWaterClient", return_value=client), patch(
-        "custom_components.yorkshire_water.coordinator.async_password_login",
-        side_effect=PasswordLoginError("invalid_auth"),
-    ):
-        await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-    assert entry.state is ConfigEntryState.SETUP_ERROR
-    assert ir.async_get(hass).async_get_issue(DOMAIN, f"session_expired_{entry.entry_id}")
-    assert any(f["context"]["source"] == "reauth" for f in hass.config_entries.flow.async_progress())
-
-
 def test_manifest_pin_matches_test_requirements() -> None:
     import json
     import pathlib
 
     root = pathlib.Path(__file__).parent.parent
     manifest = json.loads((root / "custom_components/yorkshire_water/manifest.json").read_text())
-    pins = [r for r in manifest["requirements"] if r.startswith("pyyorkshirewater")]
+    pins = [r for r in manifest["requirements"] if r.startswith("yorkshirewater-client")]
     assert pins
     assert pins[0] in (root / "requirements_test.txt").read_text().splitlines()
 
@@ -642,7 +558,9 @@ async def test_per_person_refresh_button_and_reimport(
     entry = await _setup(hass, client, {"household_size": 2})
 
     assert hass.states.get("sensor.yorkshire_water_meter_latest_day_per_person").state == "100.0"
-    assert hass.states.get("sensor.yorkshire_water_meter_average_per_person_30_days").state == "100.0"
+    assert (
+        hass.states.get("sensor.yorkshire_water_meter_average_per_person_30_days").state == "100.0"
+    )
 
     rows = await _stats(hass, CONS_ID)
     assert rows[-1]["sum"] == pytest.approx(6.8)
@@ -655,7 +573,7 @@ async def test_per_person_refresh_button_and_reimport(
         blocking=True,
     )
     await hass.async_block_till_done()
-    assert client.get_daily_consumption.await_count == 2
+    assert client.get_daily_usage.await_count == 2
     # The button re-imports a rolling window (Nov 24 onwards, at 300 L); the
     # 23 days before it keep their old 200 L: 23 x 0.2 + 11 x 0.3 = 7.9.
     rows = await _stats(hass, CONS_ID)
@@ -663,7 +581,7 @@ async def test_per_person_refresh_button_and_reimport(
     assert hass.states.get("sensor.yorkshire_water_meter_latest_day_per_person").state == "150.0"
 
     # Service: re-import from a date, up to today.
-    client.get_daily_consumption.reset_mock()
+    client.get_daily_usage.reset_mock()
     await hass.services.async_call(
         DOMAIN,
         "reimport",
@@ -671,10 +589,10 @@ async def test_per_person_refresh_button_and_reimport(
         blocking=True,
     )
     await hass.async_block_till_done()
-    assert client.get_daily_consumption.await_count == 1
-    kwargs = client.get_daily_consumption.await_args.kwargs
-    assert kwargs["start_date"] == "2026-11-20"
-    assert kwargs["end_date"] == "2026-12-05"
+    assert client.get_daily_usage.await_count == 1
+    args = client.get_daily_usage.await_args.args
+    assert args[1] == date(2026, 11, 20)
+    assert args[2] == date(2026, 12, 5)
     # Nov 1-19 stay at 200 L (19 x 0.2), Nov 20 - Dec 4 become 300 L (15 x 0.3).
     rows = await _stats(hass, CONS_ID)
     assert rows[-1]["sum"] == pytest.approx(8.3)
@@ -692,3 +610,124 @@ async def test_reimport_unknown_entry(hass: HomeAssistant) -> None:
             blocking=True,
         )
     assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_expired_session_with_rejected_password_needs_user(hass: HomeAssistant) -> None:
+    """The library already tried the saved password; the user has to act."""
+    from homeassistant.helpers import issue_registry as ir
+
+    client = _mock_client([[]])
+    client.get_daily_usage = AsyncMock(side_effect=InvalidCredentialsError("bad"))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=METER,
+        data={**_entry_data(), "email": "me@example.com", "password": "changed"},
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.yorkshire_water.YorkshireWaterClient", return_value=client
+    ) as cls:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    # The saved credentials are handed to the library so it can sign in itself.
+    assert cls.call_args.kwargs["email"] == "me@example.com"
+    assert cls.call_args.kwargs["password"] == "changed"
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"session_expired_{entry.entry_id}")
+
+
+async def test_rate_limit_is_a_quiet_retry(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    from homeassistant.helpers import issue_registry as ir
+
+    days = [_day(date(2026, 12, 1) + timedelta(days=i), 100.0) for i in range(5)]
+    client = _mock_client([days])
+    client.keepalive = AsyncMock(side_effect=RateLimitError("budget", retry_after=120))
+    entry = await _setup(hass, client)
+    freezer.tick(timedelta(minutes=10, seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert not entry.runtime_data.last_update_success
+    assert "120" in str(entry.runtime_data.last_exception)
+    assert not ir.async_get(hass).issues
+
+
+async def test_unpriced_day_is_not_counted_as_free(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    await hass.config.async_set_time_zone("Europe/London")
+    freezer.move_to("2026-12-05 12:00:00+00:00")
+    days = [_day(date(2026, 12, 1) + timedelta(days=i), 100.0) for i in range(4)]
+    days.append(
+        DailyUsage.from_api(
+            {
+                "date": "2026-12-05",
+                "totalConsumptionLitres": 391,
+                "standardTariffCleanWaterCost": 0,
+                "standardTariffSewerageCost": 0,
+                "totalCostIncludingSewerage": 0,
+            }
+        )
+    )
+    await _setup(hass, _mock_client([days]))
+    cost_rows = await _stats(hass, COST_ID)
+    assert len(cost_rows) == 4  # the unpriced day is left out
+    vol_rows = await _stats(hass, CONS_ID)
+    assert len(vol_rows) == 5  # but its litres are real
+    assert vol_rows[-1]["sum"] == pytest.approx(0.791)
+    assert hass.states.get("sensor.yorkshire_water_meter_latest_day_cost").state == "unknown"
+    assert float(
+        hass.states.get("sensor.yorkshire_water_meter_water_price").state
+    ) == pytest.approx(5.0)
+    assert (
+        hass.states.get("sensor.yorkshire_water_meter_latest_day_consumption").attributes["priced"]
+        is False
+    )
+
+
+async def test_billing_sensors(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    await hass.config.async_set_time_zone("Europe/London")
+    freezer.move_to("2026-12-05 12:00:00+00:00")
+    days = [_day(date(2026, 12, 1) + timedelta(days=i), 100.0) for i in range(4)]
+    client = _mock_client([days])
+    entry = await _setup(
+        hass,
+        client,
+        enable={"payment_method": "payment_method", "account_start_date": "account_start_date"},
+    )
+
+    def st(key):
+        return hass.states.get(f"sensor.yorkshire_water_meter_{key}")
+
+    assert float(st("balance_outstanding").state) == -12.5
+    assert st("balance_outstanding").attributes["in_credit"] is True
+    assert float(st("last_payment").state) == 30.0  # reported negative, shown positive
+    assert st("last_payment_date").state == "2026-11-20"
+    assert st("next_payment_date").state == "2026-12-20"
+    assert float(st("next_payment_amount").state) == 31.0
+    assert st("payment_plan_end_date").state == "2027-03-31"
+    assert st("payment_method").state == "Direct Debit"
+    assert st("account_start_date").state == "2025-09-01"
+
+    # A failed billing call keeps the last good values.
+    client.get_property_detail = AsyncMock(side_effect=RateLimitError("x", retry_after=1))
+    await entry.runtime_data.async_refresh_now()
+    assert float(st("balance_outstanding").state) == -12.5
+
+
+async def test_no_billing_sensors_without_account_reference(hass: HomeAssistant) -> None:
+    days = [_day(date(2026, 12, 1), 100.0)]
+    client = _mock_client([days])
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=METER,
+        data={**_entry_data(), "account_reference": None},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.yorkshire_water.YorkshireWaterClient", return_value=client):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert hass.states.get("sensor.yorkshire_water_meter_balance_outstanding") is None
+    client.get_property_detail.assert_not_awaited()

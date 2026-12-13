@@ -53,11 +53,13 @@
     "error": {
       "invalid_cookie_format": "No cookies found in that text. Paste them as name=value; name2=value2 or as JSON.",
       "cookies_expired": "Those cookies have expired or were logged out. Sign in again and copy fresh ones.",
-      "invalid_auth": "Yorkshire Water rejected the email or password (or is now blocking scripted sign-in with its reCAPTCHA check).",
+      "invalid_auth": "Yorkshire Water rejected the email or password.",
       "cannot_connect": "Could not reach Yorkshire Water.",
       "wrong_account": "These cookies are for an account that does not include this meter.",
       "unknown": "Unexpected error, check the logs.",
-      "login_page_changed": "Yorkshire Water's login page has changed, so password sign-in no longer works. Paste browser cookies instead."
+      "login_page_changed": "Yorkshire Water's login page has changed, so password sign-in no longer works. Paste browser cookies instead.",
+      "captcha_required": "Yorkshire Water is asking for a CAPTCHA, which can't be completed here. Use the cookie sign-in method instead.",
+      "rate_limited": "Yorkshire Water is limiting requests right now. Wait a few minutes and try again."
     },
     "abort": {
       "already_configured": "This meter is already configured.",
@@ -216,6 +218,30 @@
       },
       "average_per_person": {
         "name": "Average per person (30 days)"
+      },
+      "balance_outstanding": {
+        "name": "Balance outstanding"
+      },
+      "last_payment_amount": {
+        "name": "Last payment"
+      },
+      "last_payment_date": {
+        "name": "Last payment date"
+      },
+      "next_payment_date": {
+        "name": "Next payment date"
+      },
+      "next_payment_amount": {
+        "name": "Next payment amount"
+      },
+      "payment_plan_end_date": {
+        "name": "Payment plan end date"
+      },
+      "payment_method": {
+        "name": "Payment method"
+      },
+      "account_start_date": {
+        "name": "Account start date"
       }
     },
     "button": {
@@ -303,19 +329,13 @@
       "message": "The Yorkshire Water login session has expired. Re-authenticate to continue."
     },
     "rate_limited": {
-      "message": "Yorkshire Water is rate limiting requests. It will be retried automatically."
+      "message": "Yorkshire Water is rate limiting requests. It will be retried automatically (about {seconds} seconds)."
     },
     "session_renewal_failed": {
       "message": "The Yorkshire Water session could not be renewed: {error}"
     },
     "api_error": {
       "message": "Error talking to Yorkshire Water: {error}"
-    },
-    "login_unreachable": {
-      "message": "Could not sign in to Yorkshire Water: {error}"
-    },
-    "login_rejected": {
-      "message": "Yorkshire Water rejected the saved email and password ({reason}). Re-authenticate to continue."
     },
     "refresh_failed": {
       "message": "Refresh failed: {error}"

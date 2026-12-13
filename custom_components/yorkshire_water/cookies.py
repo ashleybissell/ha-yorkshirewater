@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlparse
 
-from pyyorkshirewater import IDP_COOKIE_DOMAIN
+from yorkshirewater_client.const import IDP_BASE_URL
+
+IDP_COOKIE_DOMAIN = urlparse(IDP_BASE_URL).hostname or "login.yorkshirewater.com"
 
 
 def _domain_matches(domain: str) -> bool:
