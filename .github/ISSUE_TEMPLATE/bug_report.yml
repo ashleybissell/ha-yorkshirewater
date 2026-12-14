@@ -1,0 +1,114 @@
+name: Bug report
+description: Something isn't working, or the data looks wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        **Never paste cookies, tokens, passwords or your account or meter numbers** into this issue. If you attach diagnostics, they are redacted by key name, but please skim the file before uploading it.
+
+        This integration uses the private Yorkshire Water website API, so problems are often caused by Yorkshire Water changing something. Details below help tell the difference.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you start
+      options:
+        - label: I searched existing issues and this has not been reported.
+          required: true
+        - label: I am on the latest release of this integration.
+          required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: What is the problem with?
+      options:
+        - Setting up the integration (config flow)
+        - Signing in (password or cookies)
+        - No smart meter found
+        - Energy dashboard statistics (consumption or cost)
+        - A sensor or binary sensor value
+        - Billing sensors (balance, payments)
+        - Repairs / session expired
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: sign_in
+    attributes:
+      label: How did you sign in?
+      options:
+        - Email and password
+        - Pasted browser cookies
+        - Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you see instead? Screenshots are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to Settings > Devices & services
+        2. ...
+    validations:
+      required: false
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      description: Settings > Devices & services > Yorkshire Water, or HACS.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: "2026.12.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation type
+      options:
+        - Home Assistant OS
+        - Home Assistant Container
+        - Home Assistant Supervised
+        - Home Assistant Core
+        - Other
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Settings > System > Logs, filtered for `yorkshire_water` or `yorkshirewater_client`. For sign-in or meter problems, turn on debug logging first (Devices & services > Yorkshire Water > Enable debug logging), reproduce the problem, then download the log.
+        Remove anything personal.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        Devices & services > Yorkshire Water > the three dots > Download diagnostics. Drag the file here, or paste the relevant part. Check it for anything personal first.
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: For example, when it started, or whether it also fails on the Yorkshire Water website.
+    validations:
+      required: false
