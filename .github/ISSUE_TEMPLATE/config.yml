@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Yorkshire Water support
+    url: https://www.yorkshirewater.com/contact-us/
+    about: Only for problems with your water supply, bill or meter itself. This integration is unofficial and is not made or supported by Yorkshire Water, so please do not contact them about the integration. Raise an issue here instead.
+  - name: Home Assistant community forum
+    url: https://community.home-assistant.io/
+    about: General Home Assistant questions (Energy dashboard setup, templates, automations) are best asked here.
